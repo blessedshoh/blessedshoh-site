@@ -102,15 +102,16 @@ clean price = dirty price − accrued interest</pre>
   <h2 id="key-rates">Key-rate durations</h2>
   <p>
     A parallel DV01 treats the curve as one number. Key-rate durations split it by maturity. Each pillar's zero rate is
-    moved up and then down by 1 bp on its own and the curve is rebuilt. The bond's change in value is the central
-    difference:
+    moved up and then down by a hundredth of a basis point (h = 0.01 bp) on its own and the curve is rebuilt. The bond's
+    change in value is the central difference, scaled to a 1 bp move:
   </p>
-  <pre>KRDₖ = −[P(zₖ + 1bp) − P(zₖ − 1bp)] / 2</pre>
+  <pre>KRDₖ = −[P(zₖ + h) − P(zₖ − h)] / 2h × 1bp</pre>
   <p class="where">
     The curve is re-fitted after each shock, so the shape of the bump between pillars is whatever the chosen
-    interpolation implies, rather than Ho's imposed triangle. The two agree for a local scheme. The key-rate durations
-    add up to about the parallel DV01, but not exactly, because several single-pillar shocks are not the same as one
-    parallel shift.
+    interpolation implies, rather than Ho's imposed triangle. The two agree for a local scheme. The step is small on
+    purpose: the key-rate DV01s are partial derivatives, so they must add up to the DV01 of moving every pillar at once.
+    A full 1 bp shock can trip monotone convex's limiter, and then they miss by about 0.4% on a 10-year note. That
+    every-pillar DV01 is close to, but not the same as, the headline DV01, which moves one yield rather than the curve.
   </p>
 
   <h2 id="hedge">Hedging</h2>

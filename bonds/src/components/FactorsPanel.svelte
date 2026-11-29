@@ -8,7 +8,7 @@
   import VarianceBars from "./VarianceBars.svelte";
   import { fetchPca } from "../lib/api.ts";
   import type { StoredCurve } from "../lib/curve-data.ts";
-  import type { StoredHistory } from "../lib/history-data.ts";
+  import { readHistory, windowAdvice, type StoredHistory } from "../lib/history-data.ts";
   import { isValidBond, isValidFactors, pcaRequest } from "../lib/state.ts";
   import { track } from "../lib/track.ts";
   import {
@@ -45,6 +45,9 @@
   };
 
   let result = $state.raw<PcaResponse | null>(null);
+  // The hedge pair the shown result was computed for: the heading names these, not the
+  // selects, so a result is never relabelled while the inputs are being changed.
+  let resultTenors = $state<[string, string]>(["", ""]);
   let busy = $state(false);
   let problem = $state("");
   let history: StoredHistory | null = null;
@@ -71,10 +74,8 @@
   async function loadHistory(signal: AbortSignal): Promise<StoredHistory> {
     if (history && history.day === stored.day && history.years === factors.years) return history;
     const response = await fetch(`/history.json?day=${stored.day}&years=${factors.years}`, { signal });
-    const body = (await response.json()) as StoredHistory & { error?: string };
-    if (!response.ok) throw new Error(body.error ?? `The stored history answered with status ${response.status}.`);
-    history = body;
-    return body;
+    history = await readHistory(response);
+    return history;
   }
 
   async function load() {
@@ -86,12 +87,16 @@
       const sent = $state.snapshot(factors) as FactorsInput;
       const request = pcaRequest(windowData, scheme, $state.snapshot(bond) as BondInput, hedge.faceAmount, sent);
       result = await fetchPca(apiBase, request, mine.signal);
+      resultTenors = [...sent.hedgeTenors];
       problem = "";
       track("factors");
     } catch (error) {
       if ((error as Error).name === "AbortError") return;
       result = null;
-      problem = error instanceof TypeError ? "The pricing server could not be reached." : (error as Error).message;
+      problem =
+        error instanceof TypeError
+          ? "The pricing server could not be reached."
+          : windowAdvice((error as Error).message, stored.day, factors.years);
     } finally {
       if (controller === mine) busy = false;
     }
@@ -201,7 +206,7 @@
       {/each}
     </p>
 
-    <div class="grid" class:busy>
+    <div class="grid" class:busy={busy || !valid}>
       <section class="card">
         <h2 class="section">The three shapes (loadings)</h2>
         <LineChart series={loadingSeries} xLabel="Maturity" xUnit="y" yLabel="loading" yDigits={3} label="Loadings of level, slope and curvature on each maturity" />
@@ -216,7 +221,7 @@
       </section>
     </div>
 
-    <section class="card wide" class:busy>
+    <section class="card wide" class:busy={busy || !valid}>
       <h2 class="section">How the factors moved</h2>
       <LineChart series={pathSeries} xLabel="Date" xFormat={dateLabel} yLabel="cumulative bp" yDigits={1} label="Cumulative level, slope and curvature moves over the window" />
       <p class="note">
@@ -226,7 +231,7 @@
       </p>
     </section>
 
-    <section class="card wide" class:busy>
+    <section class="card wide" class:busy={busy || !valid}>
       <h2 class="section">Your bond</h2>
       <p class="bond">
         {face(hedge.faceAmount)} face of the {bond.coupon}% {bond.preset === "UST" ? "Treasury" : "corporate"} maturing {bond.maturity}
@@ -246,7 +251,7 @@
           </table>
         </div>
 
-        <h2 class="section">Hedging with the {factors.hedgeTenors[0]} and {factors.hedgeTenors[1]}</h2>
+        <h2 class="section">Hedging with the {resultTenors[0]} and {resultTenors[1]}</h2>
         <div class="scroll">
           <table class="num compare">
             <thead><tr><th></th>{#each position.rows as row (row.name)}<th>{ROW_NAMES[row.name]}</th>{/each}</tr></thead>

@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { PCA_TENORS, cachedHistory, historyPayload, windowStart } from "../src/lib/history-data.ts";
+import { PCA_TENORS, cachedHistory, historyPayload, readHistory, windowAdvice, windowStart } from "../src/lib/history-data.ts";
 
 const ORIGIN = "https://bonds.example";
 
@@ -153,4 +153,50 @@ test("errors are never cached", async () => {
   assert.equal(response.status, 400);
   assert.equal(response.headers.get("cache-control"), "no-store");
   assert.equal(cache.store.size, 0);
+});
+
+// --- reading /history.json in the browser --------------------------------------------
+
+test("readHistory returns the window from a good answer", async () => {
+  const body = { day: "2026-11-20", years: 5, from: "2021-11-22", tenors: ["3 Mo"], days: ["2021-11-22"], yields: [[0.05]] };
+  assert.deepEqual(await readHistory(Response.json(body)), body);
+});
+
+test("readHistory passes on the server's own error message", async () => {
+  const response = Response.json({ error: "no Treasury data on or before 1989-12-29" }, { status: 404 });
+  await assert.rejects(readHistory(response), { message: "no Treasury data on or before 1989-12-29" });
+});
+
+test("an HTML error page gives a readable message, not a JSON parse error", async () => {
+  const response = new Response("<!doctype html><title>502 Bad Gateway</title>", { status: 502, headers: { "content-type": "text/html" } });
+  await assert.rejects(readHistory(response), (error) => {
+    assert.match(error.message, /status 502/);
+    assert.doesNotMatch(error.message, /JSON|Unexpected token/);
+    return true;
+  });
+});
+
+test("a 200 that is not JSON is still a readable error", async () => {
+  await assert.rejects(readHistory(new Response("<html>maintenance</html>", { status: 200 })), /did not send data/);
+});
+
+// --- advice when the window has too few days --------------------------------------------
+
+const TOO_FEW = "1 daily change from 1990-01-02 to 1990-01-03 is too few for a PCA of 10 tenors; at least 60 are needed";
+
+test("in early 1990 the advice is a later curve day, because no longer window exists", () => {
+  const advice = windowAdvice(TOO_FEW, "1990-01-03", 10);
+  assert.ok(advice.startsWith(TOO_FEW));
+  assert.match(advice, /starts on 1990-01-02/);
+  assert.match(advice, /later curve day/);
+  assert.doesNotMatch(advice, /longer window/);
+});
+
+test("when the window is not cut short by the data's start, the advice is a longer window", () => {
+  const message = "40 daily changes from 2026-09-01 to 2026-10-28 is too few for a PCA of 10 tenors; at least 60 are needed";
+  assert.match(windowAdvice(message, "2026-10-28", 1), /longer window/);
+});
+
+test("other errors pass through untouched", () => {
+  assert.equal(windowAdvice("The pricing server could not be reached.", "1990-01-03", 5), "The pricing server could not be reached.");
 });

@@ -133,6 +133,41 @@ async function assemble(
   return { status: 200, body: { day, years, from: days[0], tenors: [...PCA_TENORS], days, yields } };
 }
 
+/**
+ * The browser's reading of a /history.json answer: the window, or an Error with a message a
+ * person can act on. An HTML error page (a gateway timeout, say) is not JSON, so it is read
+ * as text first rather than surfacing the parser's "Unexpected token" message.
+ */
+export async function readHistory(response: Response): Promise<StoredHistory> {
+  const text = await response.text();
+  let body: unknown = null;
+  try {
+    body = JSON.parse(text);
+  } catch {
+    body = null;
+  }
+  const error = body !== null && typeof body === "object" && "error" in body ? String((body as { error: unknown }).error) : null;
+  if (!response.ok) throw new Error(error ?? `The stored history answered with status ${response.status}, not data. Try again shortly.`);
+  if (body === null || typeof body !== "object" || error !== null) {
+    throw new Error("The stored history did not send data. Try again shortly.");
+  }
+  return body as StoredHistory;
+}
+
+/**
+ * bondlab's "too few daily changes" error states facts only. This adds the advice, which
+ * depends on where the stored data starts: when the window would reach back before
+ * 1990-01-02, choosing more years adds no days, and only a later curve day helps.
+ */
+export function windowAdvice(message: string, day: string, years: number): string {
+  if (!message.includes("too few")) return message;
+  const advice =
+    windowStart(day, years) < FIRST_DAY
+      ? `Treasury data here starts on ${FIRST_DAY}, so a window ending ${day} cannot reach back further: pick a later curve day.`
+      : "Pick a longer window.";
+  return `${message}. ${advice}`;
+}
+
 /** The window's history without a cache (tests, and any caller outside a Worker). */
 export async function historyPayload(db: Database, requested: string | null, years: string | null, today: string): Promise<HistoryResult> {
   const resolved = await resolveWindow(db, requested, years, today);
