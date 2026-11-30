@@ -1,6 +1,7 @@
 ---
 import { env } from "cloudflare:workers";
 import { listProjects, siteText } from "@blessedshoh/kit/hub-data";
+import { person, website } from "@blessedshoh/kit/seo";
 import LiveCard from "../components/LiveCard.astro";
 import Site from "../layouts/Site.astro";
 import { parseFacts } from "../lib/validate.ts";
@@ -17,12 +18,18 @@ const links = [
   { title: "About", url: "/#about" },
   ...(text.github_url ? [{ title: "GitHub", url: text.github_url }] : []),
 ];
+const description = text.intro || "Quant tools and research on derivatives and risk.";
+const jsonLd = [
+  website({ name: "blessedshoh", url: new URL("/", Astro.site).href, description }),
+  person([text.github_url, text.linkedin_url]),
+];
 ---
 
 <Site
   title="blessedshoh · quant tools and research"
-  description={text.intro || "Quant tools and research on derivatives and risk."}
+  description={description}
   links={links}
+  jsonLd={jsonLd}
 >
   <main>
     <section class="hero wrap">

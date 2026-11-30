@@ -8,6 +8,8 @@
     "./theme": "./theme.js",
     "./hub-data": "./hub-data.ts",
     "./treasury-data": "./treasury-data.ts",
+    "./seo": "./seo.ts",
+    "./Seo.astro": "./Seo.astro",
     "./SiteHeader.svelte": "./SiteHeader.svelte",
     "./ThemeSwitch.svelte": "./ThemeSwitch.svelte"
   },

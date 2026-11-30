@@ -8,3 +8,6 @@ dist/
 .dev.vars
 worker-configuration.d.ts
 data/.backfill/
+
+# Intermediate renders of the link-preview images (the PNGs live in each site's public/)
+kit/og/out/

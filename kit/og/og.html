@@ -1,0 +1,191 @@
+<!doctype html>
+<!--
+  Link-preview images (1200 x 630) for the blessedshoh sites, in the sites' own type and
+  colours. One template, three variants picked by the fragment: #hub, #options, #bonds.
+  Rendered to PNG by render.mjs; the PNGs are committed to each site's public/og.png.
+-->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <style>
+      @font-face {
+        font-family: "Newsreader";
+        src: url("../node_modules/@fontsource-variable/newsreader/files/newsreader-latin-wght-normal.woff2") format("woff2");
+        font-weight: 200 800;
+      }
+      @font-face {
+        font-family: "Plex Mono";
+        src: url("../node_modules/@fontsource/ibm-plex-mono/files/ibm-plex-mono-latin-500-normal.woff2") format("woff2");
+        font-weight: 500;
+      }
+      @font-face {
+        font-family: "Plex Sans";
+        src: url("../node_modules/@fontsource/ibm-plex-sans/files/ibm-plex-sans-latin-400-normal.woff2") format("woff2");
+        font-weight: 400;
+      }
+      /* Paper and Terminal, as in kit/tokens.css. */
+      .paper {
+        --bg: #fbf8f2; --panel: #f4efe4; --ink: #1e1c19; --soft: #4f4a41; --muted: #6f685c;
+        --line: #ddd5c5; --grid: #ebe5d8; --accent: #a55a00; --profit: #0f766e; --loss: #b4432a;
+        --s2: #1d6fb8; --s3: #7b4bc4;
+      }
+      .terminal {
+        --bg: #0a0d12; --panel: #0e131b; --ink: #d3dce9; --soft: #aab6c8; --muted: #7889a1;
+        --line: #1e2836; --grid: #17202d; --accent: #f5a524; --profit: #2fd47f; --loss: #ff5d5d;
+        --s2: #4fb3ff; --s3: #b794ff;
+      }
+      * { box-sizing: border-box; }
+      html, body { margin: 0; }
+      body {
+        width: 1200px; height: 630px; overflow: hidden;
+        background: var(--bg); color: var(--ink);
+        font: 400 22px/1.45 "Plex Sans", sans-serif;
+        -webkit-font-smoothing: antialiased;
+      }
+      .frame {
+        position: absolute; inset: 0; padding: 64px 72px 0;
+        display: grid; grid-template-columns: 1fr 440px; column-gap: 56px;
+      }
+      .frame.solo { grid-template-columns: 1fr 300px; }
+      .kicker {
+        font: 500 17px/1 "Plex Mono", monospace; letter-spacing: 0.12em; text-transform: uppercase;
+        color: var(--accent);
+      }
+      h1 {
+        font: 500 66px/1.04 "Newsreader", serif; letter-spacing: -0.025em;
+        margin: 26px 0 26px; text-wrap: balance;
+      }
+      p { margin: 0; color: var(--soft); max-width: 30ch; }
+      .tags {
+        margin-top: 30px; font: 500 15.5px/1.6 "Plex Mono", monospace; letter-spacing: 0.04em;
+        color: var(--muted);
+      }
+      .tags b { color: var(--accent); font-weight: 500; }
+      .chart { align-self: center; margin-top: -40px; }
+      .chart svg { display: block; overflow: visible; }
+      .chart text { font: 500 13px "Plex Mono", monospace; fill: var(--muted); }
+      .foot {
+        position: absolute; left: 72px; right: 72px; bottom: 0; height: 84px;
+        display: flex; align-items: center; justify-content: space-between;
+        border-top: 1px solid var(--line);
+        font: 500 17px/1 "Plex Mono", monospace; letter-spacing: 0.04em; color: var(--muted);
+      }
+      .foot .host { color: var(--ink); }
+      .rule { position: absolute; left: 0; top: 0; width: 100%; height: 6px; background: var(--accent); }
+    </style>
+  </head>
+  <body>
+    <div class="rule"></div>
+    <div class="frame" id="frame"></div>
+    <div class="foot"><span class="host" id="host"></span><span>Shohruh Muhiddinov</span></div>
+    <script>
+      const W = 440, H = 330;
+      const svg = (inner) => `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">${inner}</svg>`;
+      const path = (pts) => pts.map(([x, y], i) => `${i ? "L" : "M"}${x.toFixed(1)},${y.toFixed(1)}`).join("");
+
+      // Real stored Treasury par curves (percent), from bonds.blessedshoh.dev/curve.json.
+      const CURVES = [
+        { label: "2000-01-03", color: "var(--s3)", pts: [[0.25, 5.48], [0.5, 5.81], [1, 6.09], [2, 6.38], [3, 6.42], [5, 6.5], [7, 6.65], [10, 6.58], [20, 6.94], [30, 6.61]] },
+        { label: "2021-01-04", color: "var(--s2)", pts: [[0.25, 0.09], [0.5, 0.09], [1, 0.1], [2, 0.11], [3, 0.16], [5, 0.36], [7, 0.64], [10, 0.93], [20, 1.46], [30, 1.66]] },
+        { label: "2026-11-27", color: "var(--accent)", pts: [[0.25, 4.35], [0.5, 4.46], [1, 4.61], [2, 4.69], [3, 4.72], [5, 4.74], [7, 4.82], [10, 4.94], [20, 5.36], [30, 5.33]] },
+      ];
+
+      function curveChart() {
+        const L = 46, R = W - 92, T = 10, B = H - 34;
+        const x = (yrs) => L + (Math.sqrt(yrs) / Math.sqrt(30)) * (R - L);
+        const y = (pct) => B - (pct / 8) * (B - T);
+        let g = "";
+        for (const v of [0, 2, 4, 6, 8]) g += `<line x1="${L}" x2="${R}" y1="${y(v)}" y2="${y(v)}" stroke="var(--grid)"/><text x="${L - 12}" y="${y(v) + 4}" text-anchor="end">${v}%</text>`;
+        for (const [yrs, lab] of [[1, "1y"], [5, "5y"], [10, "10y"], [30, "30y"]]) g += `<text x="${x(yrs)}" y="${B + 24}" text-anchor="middle">${lab}</text>`;
+        for (const c of CURVES) {
+          const pts = c.pts.map(([t, r]) => [x(t), y(r)]);
+          g += `<path d="${path(pts)}" fill="none" stroke="${c.color}" stroke-width="${c.color === "var(--accent)" ? 4 : 2.5}" stroke-linejoin="round" stroke-linecap="round"/>`;
+          const [lx, ly] = pts.at(-1);
+          g += `<text x="${lx + 12}" y="${ly + 5}" style="fill:${c.color}">${c.label.slice(0, 4)}</text>`;
+        }
+        return svg(g);
+      }
+
+      // A long call (strike 100, three months, 30% vol): profit at expiry and today.
+      function payoffChart() {
+        const K = 100, vol = 0.3, r = 0.04, t = 0.25;
+        const N = (z) => 0.5 * (1 + Math.tanh(Math.sqrt(2 / Math.PI) * (z + 0.044715 * z ** 3)));
+        const call = (S, tt) => {
+          if (tt <= 0) return Math.max(S - K, 0);
+          const d1 = (Math.log(S / K) + (r + vol * vol / 2) * tt) / (vol * Math.sqrt(tt));
+          return S * N(d1) - K * Math.exp(-r * tt) * N(d1 - vol * Math.sqrt(tt));
+        };
+        const cost = call(K, t);
+        const L = 20, R = W - 20, T = 16, B = H - 34;
+        const lo = 70, hi = 135, pmin = -10, pmax = 30;
+        const x = (S) => L + ((S - lo) / (hi - lo)) * (R - L);
+        const y = (p) => B - ((p - pmin) / (pmax - pmin)) * (B - T);
+        const grid = [];
+        for (let S = lo; S <= hi; S += 0.5) grid.push(S);
+        const expiry = grid.map((S) => [x(S), y(call(S, 0) - cost)]);
+        const today = grid.map((S) => [x(S), y(call(S, t) - cost)]);
+        const zero = y(0);
+        let g = "";
+        g += `<defs><clipPath id="up"><rect x="0" y="0" width="${W}" height="${zero}"/></clipPath><clipPath id="down"><rect x="0" y="${zero}" width="${W}" height="${H}"/></clipPath></defs>`;
+        const area = `${path(expiry)}L${x(hi)},${zero}L${x(lo)},${zero}Z`;
+        g += `<path d="${area}" fill="var(--profit)" opacity="0.16" clip-path="url(#up)"/>`;
+        g += `<path d="${area}" fill="var(--loss)" opacity="0.16" clip-path="url(#down)"/>`;
+        g += `<line x1="${L}" x2="${R}" y1="${zero}" y2="${zero}" stroke="var(--muted)" stroke-width="1.5"/>`;
+        g += `<line x1="${x(K)}" x2="${x(K)}" y1="${T}" y2="${B}" stroke="var(--grid)" stroke-dasharray="4 5"/>`;
+        g += `<path d="${path(today)}" fill="none" stroke="var(--soft)" stroke-width="2.5" stroke-dasharray="7 6"/>`;
+        g += `<path d="${path(expiry)}" fill="none" stroke="var(--accent)" stroke-width="4" stroke-linejoin="round"/>`;
+        g += `<text x="${x(K)}" y="${B + 24}" text-anchor="middle">strike</text>`;
+        g += `<text x="${R}" y="${y(27) - 14}" text-anchor="end" style="fill:var(--accent)">at expiry</text>`;
+        g += `<text x="${x(76)}" y="${y(-7.2) - 12}" text-anchor="middle" style="fill:var(--soft)">today</text>`;
+        return svg(g);
+      }
+
+      // The hub: a small stack of the live tools, drawn as cards.
+      function hubMark() {
+        const card = (top, kick, title, host, live) => `
+          <g transform="translate(0,${top})">
+            <rect x="0.5" y="0.5" width="299" height="96" rx="6" fill="var(--panel)" stroke="var(--line)"/>
+            <rect x="0.5" y="0.5" width="299" height="3" fill="${live ? "var(--accent)" : "var(--line)"}"/>
+            <text x="18" y="30" style="letter-spacing:.08em">${kick}</text>
+            <text x="18" y="62" style="font:500 25px Newsreader, serif; fill:var(--ink)">${title}</text>
+            <text x="18" y="84" style="font-size:12px">${host}</text>
+          </g>`;
+        return `<svg width="300" height="330" viewBox="0 0 300 330">${card(0, "DERIVATIVES", "Options risk tool", "options.blessedshoh.dev", true)}${card(116, "FIXED INCOME", "Fixed income lab", "bonds.blessedshoh.dev", true)}${card(232, "RESEARCH", "Notes and write-ups", "coming soon", false)}</svg>`;
+      }
+
+      const VARIANTS = {
+        hub: {
+          theme: "paper", host: "blessedshoh.dev", solo: true,
+          kicker: "Portfolio · research · tools",
+          title: "Quant work, built from first principles.",
+          body: "Options and fixed income tools, priced in Python and tested against industry libraries.",
+          tags: "<b>●</b> 2 live tools &nbsp;·&nbsp; every number explained",
+          chart: hubMark,
+        },
+        options: {
+          theme: "terminal", host: "options.blessedshoh.dev",
+          kicker: "Options risk tool",
+          title: "See how a position makes or loses money.",
+          body: "Profit across price, time and volatility, with every number explained.",
+          tags: "Black-Scholes · binomial trees<br/>IV crush · scenario P&amp;L",
+          chart: payoffChart,
+        },
+        bonds: {
+          theme: "terminal", host: "bonds.blessedshoh.dev",
+          kicker: "Fixed income lab",
+          title: "The Treasury curve, priced and hedged.",
+          body: "Every day since 1990, with bond pricing, key-rate risk and curve factors.",
+          tags: "Key-rate DV01s · hedging<br/>curve PCA · callable bonds",
+          chart: curveChart,
+        },
+      };
+
+      const v = VARIANTS[location.hash.slice(1)] ?? VARIANTS.hub;
+      document.body.className = v.theme;
+      const frame = document.getElementById("frame");
+      if (v.solo) frame.classList.add("solo");
+      frame.innerHTML = `<div><div class="kicker">${v.kicker}</div><h1>${v.title}</h1><p>${v.body}</p><div class="tags">${v.tags}</div></div><div class="chart">${v.chart()}</div>`;
+      document.getElementById("host").textContent = v.host;
+    </script>
+  </body>
+</html>

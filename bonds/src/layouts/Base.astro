@@ -1,6 +1,8 @@
 ---
 import "@blessedshoh/kit/tokens.css";
 import SiteHeader from "@blessedshoh/kit/SiteHeader.svelte";
+import Seo from "@blessedshoh/kit/Seo.astro";
+import { article, person, webApplication } from "@blessedshoh/kit/seo";
 import { themeBootScript } from "@blessedshoh/kit/theme";
 
 interface Props {
@@ -10,11 +12,22 @@ interface Props {
   /** Tools open in Terminal; reading pages pass "paper". */
   theme?: "paper" | "terminal";
   section?: string;
+  /** Set on reading pages (methodology, limits): the page is then an article about the lab. */
+  headline?: string;
 }
 
-const { title, description, links = [], theme = "terminal", section = "Fixed income" } = Astro.props;
+const { title, description, links = [], theme = "terminal", section = "Fixed income", headline } = Astro.props;
 // A visitor's own choice, if they made one, wins over this default.
 const defaultTheme = theme;
+
+const canonical = new URL(Astro.url.pathname, Astro.site);
+const lab = webApplication({
+  name: "Fixed income lab",
+  url: new URL("/", Astro.site).href,
+  description:
+    "The US Treasury par curve every day since 1990, a bond pricer with key-rate durations, DV01 and key-rate hedging, and the curve's principal components. Priced in Python by bondlab.",
+});
+const jsonLd = headline ? article({ headline, url: canonical.href, description, partOf: lab }) : [lab, person()];
 ---
 
 <!doctype html>
@@ -26,6 +39,16 @@ const defaultTheme = theme;
     <meta name="description" content={description} />
     <meta name="color-scheme" content="dark light" />
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <Seo
+      title={title}
+      description={description}
+      canonical={canonical}
+      image={new URL("/og.png", Astro.site)}
+      imageAlt="Fixed income lab: the US Treasury par curve on 2000-01-03, 2021-01-04 and 2026-11-27"
+      siteName="Fixed income lab · blessedshoh"
+      type={headline ? "article" : "website"}
+      jsonLd={jsonLd}
+    />
     <script is:inline set:html={themeBootScript}></script>
   </head>
   <body>

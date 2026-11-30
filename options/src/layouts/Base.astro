@@ -1,6 +1,8 @@
 ---
 import "@blessedshoh/kit/tokens.css";
 import SiteHeader from "@blessedshoh/kit/SiteHeader.svelte";
+import Seo from "@blessedshoh/kit/Seo.astro";
+import { article, person, webApplication } from "@blessedshoh/kit/seo";
 import { themeBootScript } from "@blessedshoh/kit/theme";
 
 interface Props {
@@ -9,11 +11,22 @@ interface Props {
   links?: { title: string; url: string; current?: boolean }[];
   /** Tools open in Terminal; reading pages pass "paper". */
   theme?: "paper" | "terminal";
+  /** Set on reading pages (methodology, limits): the page is then an article about the tool. */
+  headline?: string;
 }
 
-const { title, description, links = [], theme = "terminal" } = Astro.props;
+const { title, description, links = [], theme = "terminal", headline } = Astro.props;
 // A visitor's own choice, if they made one, wins over this default.
 const defaultTheme = theme;
+
+const canonical = new URL(Astro.url.pathname, Astro.site);
+const tool = webApplication({
+  name: "Options risk tool",
+  url: new URL("/", Astro.site).href,
+  description:
+    "See how an options position makes or loses money as price, time and volatility change: Black-Scholes and binomial pricing, Greeks, scenario P&L and the earnings IV crush, with every number explained.",
+});
+const jsonLd = headline ? article({ headline, url: canonical.href, description, partOf: tool }) : [tool, person()];
 ---
 
 <!doctype html>
@@ -25,6 +38,16 @@ const defaultTheme = theme;
     <meta name="description" content={description} />
     <meta name="color-scheme" content="dark light" />
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <Seo
+      title={title}
+      description={description}
+      canonical={canonical}
+      image={new URL("/og.png", Astro.site)}
+      imageAlt="Options risk tool: the profit of a long call at expiry and today, across the stock price"
+      siteName="Options risk tool · blessedshoh"
+      type={headline ? "article" : "website"}
+      jsonLd={jsonLd}
+    />
     <script is:inline set:html={themeBootScript}></script>
   </head>
   <body>

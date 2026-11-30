@@ -1,6 +1,7 @@
 ---
 import "@blessedshoh/kit/tokens.css";
 import SiteHeader from "@blessedshoh/kit/SiteHeader.svelte";
+import Seo from "@blessedshoh/kit/Seo.astro";
 import { themeBootScript } from "@blessedshoh/kit/theme";
 
 interface Props {
@@ -11,9 +12,11 @@ interface Props {
   section?: string;
   links?: { title: string; url: string; current?: boolean }[];
   home?: string;
+  /** schema.org nodes for this page (the home page names the site and its owner). */
+  jsonLd?: Record<string, unknown>[];
 }
 
-const { title, description, theme = "paper", section = "", links = [], home = "/" } = Astro.props;
+const { title, description, theme = "paper", section = "", links = [], home = "/", jsonLd } = Astro.props;
 const canonical = new URL(Astro.url.pathname, Astro.site);
 ---
 
@@ -25,11 +28,16 @@ const canonical = new URL(Astro.url.pathname, Astro.site);
     <title>{title}</title>
     <meta name="description" content={description} />
     <meta name="color-scheme" content="light dark" />
-    <link rel="canonical" href={canonical} />
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
-    <meta property="og:title" content={title} />
-    <meta property="og:description" content={description} />
-    <meta property="og:type" content="website" />
+    <Seo
+      title={title}
+      description={description}
+      canonical={canonical}
+      image={new URL("/og.png", Astro.site)}
+      imageAlt="blessedshoh: quant work, built from first principles. Options risk tool and fixed income lab."
+      siteName="blessedshoh"
+      jsonLd={jsonLd}
+    />
     <script is:inline set:html={themeBootScript}></script>
     <slot name="head" />
   </head>
