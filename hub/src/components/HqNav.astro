@@ -1,0 +1,155 @@
+---
+// HQ's tabs and filter bar. The filters travel in the query string, so every tab and
+// every link keeps them; the bar is a plain GET form and works without JavaScript.
+import { SOURCES, SOURCE_LABELS, TYPES, TYPE_LABELS, filterQuery, type Filters } from "../lib/hq.ts";
+
+interface Props {
+  current: "dashboard" | "board" | "calendar" | "items";
+  filters: Filters;
+  /** Extra query values a page keeps when the filters change (e.g. the calendar's month). */
+  keep?: Record<string, string>;
+  /** A note under the bar, e.g. the board's default types. */
+  hint?: string;
+}
+
+const { current, filters, keep = {}, hint } = Astro.props;
+const q = filterQuery(filters);
+const tabs = [
+  { key: "dashboard", label: "Dashboard", url: "/admin/hq" },
+  { key: "board", label: "Board", url: "/admin/hq/board" },
+  { key: "calendar", label: "Calendar", url: "/admin/hq/calendar" },
+  { key: "items", label: "Items", url: "/admin/hq/items" },
+] as const;
+const here = tabs.find((t) => t.key === current)!.url;
+const active = filters.sources.length + filters.types.length + (filters.q ? 1 : 0) + (filters.unconfirmed ? 1 : 0);
+---
+
+<div class="hq-nav">
+  <nav class="hq-tabs" aria-label="HQ views">
+    {tabs.map((t) => (
+      <a href={`${t.url}${q}`} aria-current={t.key === current ? "page" : undefined}>{t.label}</a>
+    ))}
+    <a class="hq-add" href={`/admin/hq/items/new`}>+ Add item</a>
+  </nav>
+
+  <form class="hq-filters" method="get" action={here}>
+    {Object.entries(keep).map(([k, v]) => <input type="hidden" name={k} value={v} />)}
+    <fieldset>
+      <legend class="k">Source</legend>
+      {SOURCES.map((s) => (
+        <label class="chip"><input type="checkbox" name="source" value={s} checked={filters.sources.includes(s)} /><span>{SOURCE_LABELS[s]}</span></label>
+      ))}
+    </fieldset>
+    <details open={filters.types.length > 0}>
+      <summary class="k">Type {filters.types.length > 0 ? `(${filters.types.length})` : "(all)"}</summary>
+      <fieldset>
+        {TYPES.map((t) => (
+          <label class="chip"><input type="checkbox" name="type" value={t} checked={filters.types.includes(t)} /><span>{TYPE_LABELS[t]}</span></label>
+        ))}
+      </fieldset>
+    </details>
+    <div class="hq-search">
+      <input class="field" type="search" name="q" value={filters.q} placeholder="Search titles, notes, next steps" maxlength="100" aria-label="Search" />
+      <label class="chip"><input type="checkbox" name="unconfirmed" value="1" checked={filters.unconfirmed} /><span>Unconfirmed only</span></label>
+      <button class="btn solid" type="submit">Apply</button>
+      {active > 0 && <a class="btn" href={`${here}${Object.keys(keep).length ? `?${new URLSearchParams(keep)}` : ""}`}>Clear</a>}
+    </div>
+    {hint && <p class="help">{hint}</p>}
+  </form>
+</div>
+
+<script>
+  // Ticking a source applies it at once; the Apply button stays for typed searches.
+  for (const box of document.querySelectorAll<HTMLInputElement>(".hq-filters fieldset input[type=checkbox]")) {
+    box.addEventListener("change", () => box.form?.requestSubmit());
+  }
+</script>
+
+<style>
+  .hq-nav {
+    margin-bottom: 22px;
+  }
+  .hq-tabs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    border-bottom: 1px solid var(--line);
+    margin-bottom: 14px;
+  }
+  .hq-tabs a {
+    font: 500 12px/1 var(--mono);
+    letter-spacing: 0.07em;
+    text-transform: uppercase;
+    color: var(--muted);
+    text-decoration: none;
+    padding: 11px 12px;
+    border-bottom: 2px solid transparent;
+    margin-bottom: -1px;
+  }
+  .hq-tabs a:hover {
+    color: var(--ink);
+  }
+  .hq-tabs a[aria-current="page"] {
+    color: var(--ink);
+    border-bottom-color: var(--accent);
+  }
+  .hq-tabs .hq-add {
+    margin-left: auto;
+    color: var(--accent);
+  }
+  .hq-filters {
+    display: grid;
+    gap: 10px;
+  }
+  fieldset {
+    border: 0;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    align-items: center;
+  }
+  legend,
+  summary {
+    float: left;
+    margin-right: 8px;
+    cursor: default;
+  }
+  summary {
+    cursor: pointer;
+    margin-bottom: 6px;
+  }
+  details[open] summary {
+    float: none;
+  }
+  .chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 9px;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    font-size: 12.5px;
+    color: var(--soft);
+    cursor: pointer;
+  }
+  .chip:has(input:checked) {
+    border-color: var(--accent);
+    color: var(--ink);
+  }
+  .chip input {
+    accent-color: var(--accent);
+    margin: 0;
+  }
+  .hq-search {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: center;
+  }
+  .hq-search .field {
+    flex: 1 1 260px;
+    max-width: 420px;
+  }
+</style>

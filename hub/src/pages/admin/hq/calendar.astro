@@ -1,0 +1,198 @@
+---
+// HQ calendar: every dated item (deadlines, events, submissions, decisions) by month.
+import "../../../styles/hq.css";
+import { env } from "cloudflare:workers";
+import HqNav from "../../../components/HqNav.astro";
+import Admin from "../../../layouts/Admin.astro";
+import { dateEntries, type DateEntry } from "../../../lib/hq-db.ts";
+import {
+  DATE_FIELDS,
+  DATE_LABELS,
+  SOURCE_LABELS,
+  filterQuery,
+  filtersFrom,
+  monthGrid,
+  parseMonth,
+  shiftMonth,
+  todayIn,
+  type Source,
+} from "../../../lib/hq.ts";
+
+const filters = filtersFrom(Astro.url.searchParams);
+const today = todayIn();
+const month = parseMonth(Astro.url.searchParams.get("month"), today.slice(0, 7));
+const weeks = monthGrid(month);
+const entries = await dateEntries(env.DB, filters, weeks[0][0], weeks.at(-1)!.at(-1)!);
+const byDay = new Map<string, DateEntry[]>();
+for (const e of entries) byDay.set(e.day, [...(byDay.get(e.day) ?? []), e]);
+const inMonth = entries.filter((e) => e.day.startsWith(month)).length;
+
+const label = new Intl.DateTimeFormat("en-GB", { timeZone: "UTC", month: "long", year: "numeric" }).format(new Date(`${month}-01T00:00:00Z`));
+const nav = (m: string) => `/admin/hq/calendar${filterQuery(filters, { month: m })}`;
+const q = filterQuery(filters);
+const MAX_PER_DAY = 4;
+---
+
+<Admin title="HQ · calendar">
+  <HqNav current="calendar" filters={filters} keep={{ month }} />
+
+  <div class="cal-head">
+    <a class="btn" href={nav(shiftMonth(month, -1))} aria-label="Previous month">&larr;</a>
+    <h2>{label}</h2>
+    <a class="btn" href={nav(shiftMonth(month, 1))} aria-label="Next month">&rarr;</a>
+    {month !== today.slice(0, 7) && <a class="btn" href={nav(today.slice(0, 7))}>This month</a>}
+    <span class="help">{inMonth} dated {inMonth === 1 ? "entry" : "entries"} this month</span>
+    <span class="legend">
+      {DATE_FIELDS.map((f) => <span class={`dot f-${f}`}>{DATE_LABELS[f]}</span>)}
+    </span>
+  </div>
+
+  <div class="cal" role="grid" aria-label={`Calendar for ${label}`}>
+    {["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map((d) => <div class="dow" role="columnheader">{d}</div>)}
+    {weeks.flat().map((day) => {
+      const list = byDay.get(day) ?? [];
+      return (
+        <div class:list={["day", { out: !day.startsWith(month), today: day === today, past: day < today }]} role="gridcell">
+          <div class="date">{Number(day.slice(8))}</div>
+          {list.slice(0, MAX_PER_DAY).map((e) => (
+            <a class={`entry f-${e.field} src-${e.source}`} href={`/admin/hq/items/${e.id}${q}`} title={`${DATE_LABELS[e.field]} · ${e.title}${e.organization ? ` · ${e.organization}` : ""} · ${SOURCE_LABELS[e.source as Source]}`}>
+              {e.title}
+            </a>
+          ))}
+          {list.length > MAX_PER_DAY && (
+            <details class="more">
+              <summary>+{list.length - MAX_PER_DAY} more</summary>
+              {list.slice(MAX_PER_DAY).map((e) => (
+                <a class={`entry f-${e.field} src-${e.source}`} href={`/admin/hq/items/${e.id}${q}`} title={`${DATE_LABELS[e.field]} · ${e.title}`}>{e.title}</a>
+              ))}
+            </details>
+          )}
+        </div>
+      );
+    })}
+  </div>
+  <p class="help">Days are calendar dates as recorded; a deadline's time of day and time zone, where known, is in the item's details. Masters items have a blue edge, career items purple.</p>
+</Admin>
+
+<style>
+  .cal-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+    margin-bottom: 12px;
+  }
+  .cal-head h2 {
+    margin: 0 !important;
+    min-width: 170px;
+    text-align: center;
+  }
+  .legend {
+    margin-left: auto;
+    display: flex;
+    gap: 12px;
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .dot::before {
+    content: "";
+    display: inline-block;
+    width: 9px;
+    height: 9px;
+    border-radius: 2px;
+    margin-right: 5px;
+    vertical-align: -1px;
+    background: var(--c);
+  }
+  .cal {
+    display: grid;
+    grid-template-columns: repeat(7, minmax(0, 1fr));
+    border-top: 1px solid var(--line);
+    border-left: 1px solid var(--line);
+  }
+  .dow {
+    font: 500 10.5px/1 var(--mono);
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--muted);
+    padding: 8px;
+    border-right: 1px solid var(--line);
+    border-bottom: 1px solid var(--line);
+  }
+  .day {
+    min-height: 108px;
+    padding: 6px;
+    border-right: 1px solid var(--line);
+    border-bottom: 1px solid var(--line);
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    min-width: 0;
+  }
+  .day.out {
+    background: color-mix(in srgb, var(--panel) 50%, transparent);
+  }
+  .day.out .date {
+    color: var(--muted);
+    opacity: 0.6;
+  }
+  .day.today {
+    box-shadow: inset 0 0 0 2px var(--accent);
+  }
+  .date {
+    font: 500 12px/1 var(--mono);
+    color: var(--soft);
+    margin-bottom: 3px;
+  }
+  .today .date {
+    color: var(--accent);
+  }
+  .f-deadline { --c: var(--loss); }
+  .f-event { --c: var(--accent); }
+  .f-submitted { --c: var(--profit); }
+  .f-decision { --c: var(--series-2); }
+  .entry {
+    display: block;
+    font-size: 11.5px;
+    line-height: 1.3;
+    padding: 3px 5px;
+    border-radius: 3px;
+    border-left: 3px solid var(--c);
+    background: color-mix(in srgb, var(--c) 12%, transparent);
+    color: var(--ink);
+    text-decoration: none;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .entry:hover {
+    background: color-mix(in srgb, var(--c) 24%, transparent);
+  }
+  .entry.src-masters {
+    box-shadow: inset -3px 0 0 var(--series-2);
+  }
+  .entry.src-career {
+    box-shadow: inset -3px 0 0 var(--series-3);
+  }
+  .past .entry {
+    opacity: 0.6;
+  }
+  .more summary {
+    font-size: 11px;
+    color: var(--muted);
+    cursor: pointer;
+  }
+  .more .entry {
+    margin-top: 3px;
+  }
+  @media (max-width: 760px) {
+    .day {
+      min-height: 70px;
+      padding: 3px;
+    }
+    .entry {
+      font-size: 10px;
+      padding: 2px 3px;
+    }
+  }
+</style>

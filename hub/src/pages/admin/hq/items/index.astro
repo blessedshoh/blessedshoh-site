@@ -1,0 +1,156 @@
+---
+// HQ items: every record as a table, with the shared filters plus status and sort order.
+import "../../../../styles/hq.css";
+import { env } from "cloudflare:workers";
+import HqNav from "../../../../components/HqNav.astro";
+import Admin from "../../../../layouts/Admin.astro";
+import { listItems, type ItemOrder } from "../../../../lib/hq-db.ts";
+import {
+  SOURCE_LABELS,
+  STATUSES,
+  STATUS_LABELS,
+  TYPE_LABELS,
+  countdown,
+  daysBetween,
+  filterQuery,
+  filtersFrom,
+  formatDay,
+  todayIn,
+  type ItemType,
+  type Source,
+} from "../../../../lib/hq.ts";
+
+const filters = filtersFrom(Astro.url.searchParams);
+const orderParam = Astro.url.searchParams.get("order");
+const order: ItemOrder = orderParam === "updated" || orderParam === "title" || orderParam === "priority" ? orderParam : "deadline";
+const items = await listItems(env.DB, filters, order);
+const today = todayIn();
+const done = Astro.url.searchParams.get("done");
+const q = filterQuery(filters);
+const withOrder = (o: string) => `/admin/hq/items${filterQuery(filters, { order: o })}`;
+const withStatus = (s: string | null) => {
+  const f = { ...filters, statuses: s ? [s as (typeof STATUSES)[number]] : [] };
+  return `/admin/hq/items${filterQuery(f, order === "deadline" ? {} : { order })}`;
+};
+const dueClass = (day: string) => {
+  const n = daysBetween(today, day);
+  return n < 0 ? "late" : n <= 7 ? "soon" : "";
+};
+const NOTICES: Record<string, string> = { deleted: "Item deleted." };
+---
+
+<Admin title="HQ · items" notice={done ? NOTICES[done] ?? null : null}>
+  <HqNav current="items" filters={filters} keep={order === "deadline" ? {} : { order }} />
+
+  <div class="bar">
+    <span class="k">Status</span>
+    <a class:list={["pill", { on: filters.statuses.length === 0 }]} href={withStatus(null)}>All</a>
+    {STATUSES.map((s) => (
+      <a class:list={["pill", { on: filters.statuses.includes(s) }]} href={withStatus(s)}>{STATUS_LABELS[s]}</a>
+    ))}
+    <span class="sort">
+      <span class="k">Sort</span>
+      {(["deadline", "priority", "updated", "title"] as const).map((o) => (
+        <a class:list={["pill", { on: order === o }]} href={withOrder(o)}>{o === "updated" ? "recently changed" : o}</a>
+      ))}
+    </span>
+  </div>
+
+  <p class="help">{items.length} {items.length === 1 ? "item" : "items"}{items.length === 1000 ? " (the first 1,000)" : ""}</p>
+
+  {items.length === 0 ? (
+    <p class="empty">No items match these filters.</p>
+  ) : (
+    <div class="scroll">
+      <table>
+        <thead>
+          <tr><th>Item</th><th>Type</th><th>Status</th><th>Deadline</th><th>Source</th></tr>
+        </thead>
+        <tbody>
+          {items.map((it) => (
+            <tr>
+              <td>
+                <a class="title" href={`/admin/hq/items/${it.id}${q}`}><span class={`hq-prio ${it.priority}`} title={`${it.priority} priority`} />{it.title}</a>
+                {it.unconfirmed === 1 && <span class="hq-tag warn" title="Something in its details is unconfirmed">unconfirmed</span>}
+                {(it.organization || it.next_action) && (
+                  <div class="sub">{it.organization}{it.organization && it.next_action && " · "}{it.next_action && <span>Next: {it.next_action}</span>}</div>
+                )}
+              </td>
+              <td>{TYPE_LABELS[it.type as ItemType]}</td>
+              <td><span class={`hq-tag st-${it.status}`}>{STATUS_LABELS[it.status]}</span></td>
+              <td class="due">
+                {it.deadline ? (
+                  <>
+                    <span class="hq-due">{formatDay(it.deadline)}</span>
+                    <span class={`hq-due ${dueClass(it.deadline)}`}>{countdown(today, it.deadline)}</span>
+                  </>
+                ) : (
+                  <span class="none">—</span>
+                )}
+              </td>
+              <td><span class={`hq-tag src-${it.source}`}>{SOURCE_LABELS[it.source as Source]}</span></td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  )}
+</Admin>
+
+<style>
+  .bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    margin: -6px 0 12px;
+  }
+  .bar .k {
+    margin-right: 4px;
+  }
+  .sort {
+    display: inline-flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    align-items: center;
+    margin-left: auto;
+  }
+  .pill {
+    font-size: 12px;
+    padding: 4px 9px;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    color: var(--soft);
+    text-decoration: none;
+  }
+  .pill.on {
+    border-color: var(--accent);
+    color: var(--ink);
+  }
+  .scroll {
+    overflow-x: auto;
+  }
+  .title {
+    color: var(--ink);
+    text-decoration: none;
+    font-weight: 500;
+    margin-right: 6px;
+  }
+  .title:hover {
+    text-decoration: underline;
+  }
+  .sub {
+    font-size: 12.5px;
+    color: var(--muted);
+    margin-top: 3px;
+  }
+  .due {
+    white-space: nowrap;
+  }
+  .due .hq-due {
+    display: block;
+  }
+  .none {
+    color: var(--muted);
+  }
+</style>

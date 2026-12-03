@@ -13,6 +13,7 @@ const { title, notice = null, problem = null } = Astro.props;
 const here = Astro.url.pathname.replace(/\/$/, "") || "/admin";
 const sections = [
   { url: "/admin", label: "Overview" },
+  { url: "/admin/hq", label: "HQ" },
   { url: "/admin/projects", label: "Projects" },
   { url: "/admin/text", label: "Site text" },
   { url: "/admin/numbers", label: "Numbers" },

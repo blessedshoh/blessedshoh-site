@@ -4,7 +4,7 @@
 import { toolSettings } from "@blessedshoh/kit/hub-data";
 import { Invalid, type ExampleInput, type ProjectInput } from "./validate.ts";
 
-const logStatement = (db: D1Database, who: string, area: string, summary: string) =>
+export const logStatement = (db: D1Database, who: string, area: string, summary: string) =>
   db.prepare("INSERT INTO changes (who, area, summary) VALUES (?, ?, ?)").bind(who, area, summary.slice(0, 300));
 
 export async function recentChanges(db: D1Database, limit = 12) {

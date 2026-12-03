@@ -1,0 +1,146 @@
+---
+// HQ dashboard: what is late, what is coming up, and what to do next.
+import "../../../styles/hq.css";
+import { env } from "cloudflare:workers";
+import HqNav from "../../../components/HqNav.astro";
+import Admin from "../../../layouts/Admin.astro";
+import { dashboard, type DateEntry } from "../../../lib/hq-db.ts";
+import {
+  DATE_LABELS,
+  SOURCE_LABELS,
+  STATUS_LABELS,
+  TYPE_LABELS,
+  countdown,
+  daysBetween,
+  filterQuery,
+  filtersFrom,
+  formatDay,
+  todayIn,
+  type ItemType,
+  type Source,
+} from "../../../lib/hq.ts";
+
+const filters = filtersFrom(Astro.url.searchParams);
+const today = todayIn();
+const data = await dashboard(env.DB, filters, today);
+const soon = data.upcoming.filter((e) => daysBetween(today, e.day) <= 7 && e.field === "deadline").length;
+const byDay = new Map<string, DateEntry[]>();
+for (const e of data.upcoming) byDay.set(e.day, [...(byDay.get(e.day) ?? []), e]);
+const total = data.statusCounts.reduce((n, r) => n + r.n, 0);
+const dueClass = (day: string) => {
+  const n = daysBetween(today, day);
+  return n < 0 ? "late" : n <= 7 ? "soon" : "";
+};
+const q = filterQuery(filters);
+const itemsWith = (extra: Record<string, string>) => `/admin/hq/items${filterQuery(filters, extra)}`;
+---
+
+<Admin title="HQ">
+  <HqNav current="dashboard" filters={filters} />
+
+  <div class="hq-tiles">
+    <a class="hq-tile" href="#overdue"><div class:list={["n", { bad: data.overdue.length > 0 }]}>{data.overdue.length}</div><span class="k">Overdue</span></a>
+    <a class="hq-tile" href="#coming"><div class="n">{soon}</div><span class="k">Deadlines in 7 days</span></a>
+    <a class="hq-tile" href="#next"><div class="n">{data.nextActions.length}</div><span class="k">Next actions</span></a>
+    <a class="hq-tile" href={itemsWith({ unconfirmed: "1" })}><div class="n">{data.unconfirmed}</div><span class="k">Unconfirmed to check</span></a>
+  </div>
+
+  {data.overdue.length > 0 && (
+    <section class="panel" id="overdue">
+      <h2>Overdue</h2>
+      <ul class="hq-list">
+        {data.overdue.map((it) => (
+          <li>
+            <a class="title" href={`/admin/hq/items/${it.id}${q}`}><span class={`hq-prio ${it.priority}`} />{it.title}</a>
+            <span class="side hq-due late">{formatDay(it.deadline!, true)} · {countdown(today, it.deadline!)}</span>
+            <span class="sub">
+              <span class="hq-tags">
+                <span class={`hq-tag src-${it.source}`}>{SOURCE_LABELS[it.source as Source]}</span>
+                <span class={`hq-tag st-${it.status}`}>{STATUS_LABELS[it.status]}</span>
+              </span>
+              {it.next_action && <> Next: {it.next_action}</>}
+            </span>
+          </li>
+        ))}
+      </ul>
+    </section>
+  )}
+
+  <div class="hq-grid2">
+    <section class="panel" id="coming">
+      <h2>Coming up · next 30 days</h2>
+      {byDay.size === 0 && <p class="empty">Nothing dated between today and {formatDay(data.horizon)}.</p>}
+      {[...byDay.entries()].map(([day, entries]) => (
+        <>
+          <div class="hq-day">{formatDay(day)} · <span class={`hq-due ${dueClass(day)}`}>{countdown(today, day)}</span></div>
+          <ul class="hq-list">
+            {entries.map((e) => (
+              <li>
+                <a class="title" href={`/admin/hq/items/${e.id}${q}`}><span class={`hq-prio ${e.priority}`} />{e.title}</a>
+                <span class="side hq-tags">
+                  <span class={`hq-tag ${e.field === "deadline" ? "warn" : ""}`}>{DATE_LABELS[e.field]}</span>
+                  <span class={`hq-tag src-${e.source}`}>{SOURCE_LABELS[e.source as Source]}</span>
+                </span>
+                {e.organization && <span class="sub">{e.organization} · {TYPE_LABELS[e.type as ItemType]}</span>}
+              </li>
+            ))}
+          </ul>
+        </>
+      ))}
+      <p class="help"><a href={`/admin/hq/calendar${q}`}>Open the calendar &rarr;</a></p>
+    </section>
+
+    <div>
+      <section class="panel" id="next">
+        <h2>Next actions</h2>
+        {data.nextActions.length === 0 && <p class="empty">No next actions recorded.</p>}
+        <ul class="hq-list">
+          {data.nextActions.map((it) => (
+            <li>
+              <a class="title" href={`/admin/hq/items/${it.id}${q}`}><span class={`hq-prio ${it.priority}`} />{it.next_action}</a>
+              {it.deadline ? <span class={`side hq-due ${dueClass(it.deadline)}`}>{countdown(today, it.deadline)}</span> : <span />}
+              <span class="sub">{it.title}{it.organization && ` · ${it.organization}`}</span>
+            </li>
+          ))}
+        </ul>
+        <p class="help"><a href={itemsWith({})}>All items &rarr;</a></p>
+      </section>
+
+      <section class="panel">
+        <h2>By status</h2>
+        <table>
+          <tbody>
+            {data.statusCounts.map((r) => (
+              <tr>
+                <td><a href={itemsWith({ status: r.status })}>{STATUS_LABELS[r.status]}</a></td>
+                <td class="bar"><span style={`width:${total ? Math.max(2, (100 * r.n) / total) : 0}%`} /></td>
+                <td class="num">{r.n}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </section>
+    </div>
+  </div>
+
+  <p class="help today">Today is {formatDay(today)} in Shanghai. Dates come from your planning exports and any edits made here.</p>
+</Admin>
+
+<style>
+  .bar {
+    width: 55%;
+  }
+  .bar span {
+    display: block;
+    height: 6px;
+    border-radius: 3px;
+    background: var(--accent);
+  }
+  td.num {
+    text-align: right;
+    font-family: var(--mono);
+  }
+  .today {
+    margin-top: 24px;
+  }
+</style>

@@ -1,0 +1,277 @@
+---
+// One HQ item: everything about it, the items it is linked with, and its edit form.
+// /admin/hq/items/new adds an item by hand.
+import "../../../../styles/hq.css";
+import { env } from "cloudflare:workers";
+import Admin from "../../../../layouts/Admin.astro";
+import { deleteItem, getItem, linksOf, saveItem, type HqItem, type Related } from "../../../../lib/hq-db.ts";
+import {
+  DATE_FIELDS,
+  DATE_LABELS,
+  PRIORITIES,
+  SOURCE_LABELS,
+  STATUSES,
+  STATUS_LABELS,
+  TYPES,
+  TYPE_LABELS,
+  countdown,
+  filterQuery,
+  filtersFrom,
+  formatDay,
+  itemFromForm,
+  todayIn,
+  type ItemType,
+  type Source,
+} from "../../../../lib/hq.ts";
+import { Invalid } from "../../../../lib/validate.ts";
+
+const isNew = Astro.params.id === "new";
+const id = isNew ? null : Number(Astro.params.id);
+const back = `/admin/hq/items${filterQuery(filtersFrom(Astro.url.searchParams))}`;
+if (!isNew && !Number.isInteger(id)) return Astro.redirect("/admin/hq/items");
+
+type Values = Omit<HqItem, "id" | "ext_id" | "meta" | "imported_at" | "edited_at" | "created_at" | "updated_at">;
+const blank: Values = {
+  source: "manual", type: "task", title: "", organization: "", status: "idea", priority: "medium",
+  deadline: null, submitted: null, decision: null, event: null, details: "", next_action: "",
+  links: "[]", source_chat: "", unconfirmed: 0,
+};
+let values: Values = blank;
+let stored: HqItem | null = null;
+let related: Related[] = [];
+let problem: string | null = null;
+const notice = Astro.url.searchParams.get("done") === "saved" ? "Saved." : Astro.url.searchParams.get("done") === "added" ? "Item added." : null;
+
+if (!isNew) {
+  const found = await getItem(env.DB, id!);
+  if (!found) return Astro.redirect("/admin/hq/items");
+  stored = found.item;
+  related = found.related;
+  values = found.item;
+}
+
+if (Astro.request.method === "POST") {
+  const form = await Astro.request.formData();
+  if (form.get("action") === "delete" && !isNew) {
+    await deleteItem(env.DB, Astro.locals.admin ?? "", id!);
+    return Astro.redirect("/admin/hq/items?done=deleted", 303);
+  }
+  try {
+    const input = itemFromForm(form);
+    const saved = await saveItem(env.DB, Astro.locals.admin ?? "", id, input);
+    return Astro.redirect(`/admin/hq/items/${saved}?done=${isNew ? "added" : "saved"}`, 303);
+  } catch (error) {
+    if (!(error instanceof Invalid)) throw error;
+    problem = error.message;
+    // Keep what was typed so nothing is lost.
+    const get = (k: string) => String(form.get(k) ?? "");
+    const day = (k: string) => get(k) || null;
+    values = {
+      ...values,
+      type: get("type"), title: get("title"), organization: get("organization"),
+      status: get("status") as Values["status"], priority: get("priority") as Values["priority"],
+      deadline: day("deadline"), submitted: day("submitted"), decision: day("decision"), event: day("event"),
+      details: get("details"), next_action: get("next_action"), source_chat: get("source_chat"),
+      links: JSON.stringify(get("links").split(/\r?\n/).filter(Boolean)), unconfirmed: form.get("unconfirmed") ? 1 : 0,
+    };
+  }
+}
+
+const today = todayIn();
+const links = linksOf(values);
+const dated = DATE_FIELDS.filter((f) => stored?.[f]);
+const linkLabel = (url: string) => url.replace(/^mailto:/, "").replace(/^https?:\/\/(www\.)?/, "").replace(/\/$/, "");
+---
+
+<Admin title={isNew ? "Add item" : values.title} notice={notice} problem={problem}>
+  <a class="back" href={back}>&larr; All items</a>
+
+  {stored && (
+    <section class="panel summary">
+      <div class="hq-tags">
+        <span class={`hq-tag src-${stored.source}`}>{SOURCE_LABELS[stored.source as Source]}</span>
+        <span class="hq-tag">{TYPE_LABELS[stored.type as ItemType]}</span>
+        <span class={`hq-tag st-${stored.status}`}>{STATUS_LABELS[stored.status]}</span>
+        <span class="hq-tag"><span class={`hq-prio ${stored.priority}`} />{stored.priority}</span>
+        {stored.unconfirmed === 1 && <span class="hq-tag warn">unconfirmed</span>}
+      </div>
+      {stored.organization && <p class="org">{stored.organization}</p>}
+      {stored.next_action && <p class="next"><span class="k">Next</span> {stored.next_action}</p>}
+      {dated.length > 0 && (
+        <dl class="dates">
+          {dated.map((f) => (
+            <div>
+              <dt class="k">{DATE_LABELS[f]}</dt>
+              <dd>{formatDay(stored![f]!)} <span class="hq-due">{countdown(today, stored![f]!)}</span></dd>
+            </div>
+          ))}
+        </dl>
+      )}
+      {stored.details && <p class="details">{stored.details}</p>}
+      {links.length > 0 && (
+        <ul class="links">
+          {links.map((url) => <li><a href={url} rel="noopener noreferrer" target="_blank">{linkLabel(url)}</a></li>)}
+        </ul>
+      )}
+      {related.length > 0 && (
+        <>
+          <h2>Linked items</h2>
+          <ul class="hq-list">
+            {related.map((r) => (
+              <li>
+                <a class="title" href={`/admin/hq/items/${r.id}`}>{r.title}</a>
+                <span class="side hq-tags">
+                  <span class="hq-tag">{TYPE_LABELS[r.type as ItemType]}</span>
+                  <span class={`hq-tag st-${r.status}`}>{STATUS_LABELS[r.status]}</span>
+                </span>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+      <p class="help meta">
+        {stored.source !== "manual" && <>From {SOURCE_LABELS[stored.source as Source].toLowerCase()} export id <code>{stored.ext_id}</code>{stored.source_chat && <> · chat “{stored.source_chat}”</>}. </>}
+        {stored.imported_at && <>Imported {stored.imported_at} UTC. </>}
+        {stored.edited_at && <>Edited here {stored.edited_at} UTC{stored.source !== "manual" && ", so a re-import leaves it alone unless run with --overwrite"}.</>}
+      </p>
+    </section>
+  )}
+
+  <form method="post" class="edit">
+    <section class="panel">
+      <h2>{isNew ? "New item" : "Edit"}</h2>
+      <label class="row"><span>Title</span><input class="field" name="title" value={values.title} maxlength="300" required /></label>
+      <div class="three">
+        <label class="row"><span>Type</span>
+          <select class="field" name="type">{TYPES.map((t) => <option value={t} selected={t === values.type}>{TYPE_LABELS[t]}</option>)}</select>
+        </label>
+        <label class="row"><span>Status</span>
+          <select class="field" name="status">{STATUSES.map((s) => <option value={s} selected={s === values.status}>{STATUS_LABELS[s]}</option>)}</select>
+        </label>
+        <label class="row"><span>Priority</span>
+          <select class="field" name="priority">{PRIORITIES.map((p) => <option value={p} selected={p === values.priority}>{p}</option>)}</select>
+        </label>
+      </div>
+      <label class="row"><span>Organization</span><input class="field" name="organization" value={values.organization} maxlength="300" /></label>
+      <label class="row"><span>Next action</span><input class="field" name="next_action" value={values.next_action} maxlength="1000" /></label>
+      <div class="four">
+        {DATE_FIELDS.map((f) => (
+          <label class="row"><span>{DATE_LABELS[f]}</span><input class="field" type="date" name={f} value={values[f] ?? ""} /></label>
+        ))}
+      </div>
+      <label class="row"><span>Details</span><textarea class="field" name="details" rows="7" maxlength="8000">{values.details}</textarea></label>
+      <label class="row">
+        <span>Links</span>
+        <textarea class="field" name="links" rows="3">{links.join("\n")}</textarea>
+        <span class="help">One per line: https://, http:// or mailto: addresses.</span>
+      </label>
+      <label class="row"><span>Source chat</span><input class="field" name="source_chat" value={values.source_chat} maxlength="300" /></label>
+      <label class="check"><input type="checkbox" name="unconfirmed" checked={values.unconfirmed === 1} /><span>Something here is unconfirmed and needs checking.</span></label>
+      <div class="btns">
+        <button class="btn solid" type="submit">{isNew ? "Add item" : "Save"}</button>
+        <a class="btn" href={back}>Cancel</a>
+      </div>
+    </section>
+  </form>
+
+  {!isNew && (
+    <form method="post" class="danger" data-confirm={`Delete "${values.title}"? This cannot be undone, and a later re-import would bring it back.`}>
+      <button class="btn" name="action" value="delete">Delete item</button>
+      <span class="help">Removes it for good. To keep it out of the way, set its status to Dropped or Done instead.</span>
+    </form>
+  )}
+</Admin>
+
+<script>
+  for (const form of document.querySelectorAll<HTMLFormElement>("form[data-confirm]")) {
+    form.addEventListener("submit", (event) => {
+      if (!confirm(form.dataset.confirm ?? "Are you sure?")) event.preventDefault();
+    });
+  }
+</script>
+
+<style>
+  .back {
+    display: inline-block;
+    font: 500 12px/1 var(--mono);
+    color: var(--muted);
+    text-decoration: none;
+    margin-bottom: 18px;
+  }
+  .back:hover {
+    color: var(--ink);
+  }
+  .summary .org {
+    margin: 10px 0 0;
+    color: var(--soft);
+  }
+  .next {
+    margin: 12px 0 0;
+    padding: 10px 12px;
+    border-left: 3px solid var(--accent);
+    background: var(--bg);
+  }
+  .next .k {
+    margin-right: 8px;
+  }
+  .dates {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px 28px;
+    margin: 16px 0 0;
+  }
+  .dates dd {
+    margin: 4px 0 0;
+  }
+  .details {
+    margin: 16px 0 0;
+    white-space: pre-wrap;
+    color: var(--soft);
+    font-size: 14.5px;
+  }
+  .links {
+    margin: 14px 0 0;
+    padding-left: 18px;
+    font-size: 14px;
+    overflow-wrap: anywhere;
+  }
+  .summary h2 {
+    margin-top: 20px;
+  }
+  .meta {
+    margin-top: 16px;
+  }
+  .edit {
+    margin-top: 22px;
+  }
+  .three,
+  .four {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 12px;
+  }
+  .four {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+  .danger {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    flex-wrap: wrap;
+    margin-top: 30px;
+    padding-top: 20px;
+    border-top: 1px solid var(--line);
+  }
+  .danger .btn {
+    color: var(--loss);
+  }
+  .danger .btn:hover {
+    border-color: var(--loss);
+  }
+  @media (max-width: 760px) {
+    .three,
+    .four {
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    }
+  }
+</style>

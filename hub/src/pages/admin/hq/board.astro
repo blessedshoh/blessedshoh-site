@@ -1,0 +1,173 @@
+---
+// HQ board: one column per status. Changing a card's status saves at once.
+import "../../../styles/hq.css";
+import { env } from "cloudflare:workers";
+import HqNav from "../../../components/HqNav.astro";
+import Admin from "../../../layouts/Admin.astro";
+import { boardItems, setStatus, type HqItem } from "../../../lib/hq-db.ts";
+import {
+  BOARD_DEFAULT_TYPES,
+  SOURCE_LABELS,
+  STATUSES,
+  STATUS_LABELS,
+  TYPE_LABELS,
+  countdown,
+  daysBetween,
+  filterQuery,
+  filtersFrom,
+  statusFromForm,
+  todayIn,
+  type ItemType,
+  type Source,
+  type Status,
+} from "../../../lib/hq.ts";
+import { Invalid } from "../../../lib/validate.ts";
+
+const filters = filtersFrom(Astro.url.searchParams);
+const q = filterQuery(filters);
+let problem: string | null = null;
+
+if (Astro.request.method === "POST") {
+  const form = await Astro.request.formData();
+  const id = Number(form.get("id"));
+  try {
+    if (!Number.isInteger(id)) throw new Invalid("That card could not be found.");
+    await setStatus(env.DB, Astro.locals.admin ?? "", id, statusFromForm(form));
+    return Astro.redirect(`/admin/hq/board${q}#card-${id}`, 303);
+  } catch (error) {
+    if (!(error instanceof Invalid)) throw error;
+    problem = error.message;
+  }
+}
+
+const today = todayIn();
+const items = await boardItems(env.DB, filters);
+const columns = new Map<Status, HqItem[]>(STATUSES.map((s) => [s, []]));
+for (const it of items) columns.get(it.status)!.push(it);
+// Show every column that has cards, plus the core pipeline even when empty.
+const CORE: Status[] = ["idea", "researching", "in_progress", "submitted", "interview", "offer"];
+const shown = STATUSES.filter((s) => columns.get(s)!.length > 0 || CORE.includes(s));
+const hint =
+  filters.types.length === 0
+    ? `Showing ${BOARD_DEFAULT_TYPES.map((t) => TYPE_LABELS[t].toLowerCase() + "s").join(", ")}. Pick types above to see others, such as contacts or tasks.`
+    : undefined;
+const dueClass = (day: string) => {
+  const n = daysBetween(today, day);
+  return n < 0 ? "late" : n <= 7 ? "soon" : "";
+};
+---
+
+<Admin title="HQ · board" problem={problem}>
+  <HqNav current="board" filters={filters} hint={hint} />
+  <p class="help count">{items.length} cards</p>
+
+  <div class="board">
+    {shown.map((status) => (
+      <section class="col" aria-label={STATUS_LABELS[status]}>
+        <h2>
+          {STATUS_LABELS[status]} <span class="num">{columns.get(status)!.length}</span>
+        </h2>
+        {columns.get(status)!.map((it) => (
+          <article class="card" id={`card-${it.id}`}>
+            <a class="title" href={`/admin/hq/items/${it.id}${q}`}><span class={`hq-prio ${it.priority}`} />{it.title}</a>
+            {it.organization && <div class="org">{it.organization}</div>}
+            <div class="hq-tags">
+              <span class={`hq-tag src-${it.source}`}>{SOURCE_LABELS[it.source as Source]}</span>
+              <span class="hq-tag">{TYPE_LABELS[it.type as ItemType]}</span>
+              {it.unconfirmed === 1 && <span class="hq-tag warn" title="Something in its details is unconfirmed">?</span>}
+              {it.deadline && <span class={`hq-due ${dueClass(it.deadline)}`}>{countdown(today, it.deadline)}</span>}
+            </div>
+            {it.next_action && <p class="next">{it.next_action}</p>}
+            <form method="post" class="move">
+              <input type="hidden" name="id" value={it.id} />
+              <select class="field" name="status" aria-label={`Status of ${it.title}`}>
+                {STATUSES.map((s) => <option value={s} selected={s === it.status}>{STATUS_LABELS[s]}</option>)}
+              </select>
+              <button class="btn" type="submit">Move</button>
+            </form>
+          </article>
+        ))}
+      </section>
+    ))}
+  </div>
+</Admin>
+
+<script>
+  // With JavaScript, choosing a status saves straight away; the Move button is the fallback.
+  for (const form of document.querySelectorAll<HTMLFormElement>("form.move")) {
+    form.querySelector("button")?.setAttribute("hidden", "");
+    form.querySelector("select")?.addEventListener("change", () => form.requestSubmit());
+  }
+</script>
+
+<style>
+  .count {
+    margin: -10px 0 12px;
+  }
+  .board {
+    display: grid;
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(230px, 1fr);
+    gap: 12px;
+    overflow-x: auto;
+    padding-bottom: 12px;
+    align-items: start;
+  }
+  .col {
+    background: color-mix(in srgb, var(--panel) 60%, transparent);
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    padding: 10px;
+    min-height: 120px;
+  }
+  .col h2 {
+    font: 500 11px/1.4 var(--mono) !important;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--muted);
+    margin: 2px 4px 10px !important;
+    display: flex;
+    justify-content: space-between;
+  }
+  .card {
+    background: var(--bg);
+    border: 1px solid var(--line);
+    border-radius: 5px;
+    padding: 10px 11px;
+    margin-bottom: 8px;
+    display: grid;
+    gap: 7px;
+  }
+  .card:target {
+    border-color: var(--accent);
+  }
+  .title {
+    color: var(--ink);
+    text-decoration: none;
+    font-weight: 500;
+    font-size: 14px;
+    line-height: 1.35;
+  }
+  .title:hover {
+    text-decoration: underline;
+  }
+  .org {
+    font-size: 12.5px;
+    color: var(--muted);
+  }
+  .next {
+    margin: 0;
+    font-size: 12.5px;
+    color: var(--soft);
+    border-left: 2px solid var(--line);
+    padding-left: 8px;
+  }
+  .move {
+    display: flex;
+    gap: 6px;
+  }
+  .move .field {
+    font-size: 12px;
+    padding: 5px 6px;
+  }
+</style>
