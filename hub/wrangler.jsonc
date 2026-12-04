@@ -4,6 +4,8 @@
 {
   "$schema": "./node_modules/wrangler/config-schema.json",
   "name": "blessedshoh-hub",
+  // Astro's request handler plus HQ's daily email (see src/worker.ts).
+  "main": "./src/worker.ts",
   "compatibility_date": "2026-10-01",
   "compatibility_flags": ["nodejs_compat"],
   "d1_databases": [
@@ -27,6 +29,11 @@
     { "pattern": "www.blessedshoh.dev", "custom_domain": true },
     { "pattern": "next.blessedshoh.dev", "custom_domain": true }
   ],
+  // HQ's daily email at 00:00 UTC, which is 08:00 in Shanghai (no daylight saving there).
+  "triggers": { "crons": ["0 0 * * *"] },
+  // Email Routing's sender. The recipient is the HQ_EMAIL_TO secret, so no address is in this
+  // public file; Cloudflare only delivers to addresses verified on the account.
+  "send_email": [{ "name": "EMAIL" }],
   "workers_dev": false,
   "preview_urls": false,
   "send_metrics": false,
