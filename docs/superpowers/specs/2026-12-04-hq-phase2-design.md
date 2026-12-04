@@ -25,6 +25,10 @@ Success looks like this: one email each morning, plus one Today page, together t
 5. **Reminders:** a Today page inside HQ, and a daily email to the owner at 08:00 Shanghai time.
 6. **Paste-to-import:** paste or upload an export, preview what will change, then confirm.
 7. **Board drag-and-drop:** drag a card to another status column. The status menu stays as the fallback.
+8. **Updates from Claude chats, by paste:** a short "HQ update" block (only what changed) that Claude writes at the end of a chat, pasted into the import page. A standing instruction for the owner's Claude Project, copyable from HQ, asks Claude to write it.
+9. **HQ connector for Claude:** a remote MCP server the owner adds once in claude.ai (it also works in the desktop app and Claude Code), so Claude can read HQ and make changes from inside any chat.
+
+The owner's main source of new information is long conversations with Claude. Goals 8 and 9 exist so those conversations update HQ without retyping.
 
 ## Non-goals (later, or never)
 
@@ -38,6 +42,9 @@ Success looks like this: one email each morning, plus one Today page, together t
 - **Personal data in the public repo.** This includes the recipient email address. It lives in a Worker secret (`HQ_EMAIL_TO`), not in `wrangler.jsonc`. Tests use made-up names.
 - **A re-import that wipes work done in HQ.** Checklist cells, referee letters, CRM stages, touches and firm limits must survive any import.
 - **Daily email noise.** No email on a day with nothing to report, and never two digests for the same day.
+- **A connector anyone else can use.** Only the owner's Access identity (email checked against a secret) may get a token. With no valid token, the connector returns nothing.
+- **Claude destroying data.** The connector has no delete tool. Every write is logged to `changes` with who = `claude-connector`, which shows what changed and makes it undoable by hand.
+- **A small update block wiping the rest.** A partial update never removes items, links or side-table rows that it doesn't mention.
 
 ## Constraints
 
@@ -45,6 +52,12 @@ Success looks like this: one email each morning, plus one Today page, together t
 - **D1 free tier:** an import of about 300 rows is far below the daily write limit. The cron job only reads, plus one row a day.
 - **Email:** Cloudflare Email Routing `send_email` binding. It can send only to verified addresses on the account. It uses the structured `env.EMAIL.send({ from, to, subject, text, html })` API, so no MIME library is needed. Sender: `hq@blessedshoh.dev`.
 - **Scheduled job:** the adapter's default entry exports only `fetch`. A custom `main` (`src/worker.ts`) exports `{ fetch: handle, scheduled }`, using `handle` from `@astrojs/cloudflare/handler`. Cron `0 0 * * *` is 08:00 in Shanghai, which has no daylight saving time.
+
+- **Connector:**
+  - Cloudflare's documented pattern: `@cloudflare/workers-oauth-provider` (v1) makes the Worker an OAuth 2.1 server with dynamic client registration, which claude.ai's custom connectors need.
+  - Login is delegated to Cloudflare Access through an "Access for SaaS" OIDC application.
+  - It follows Cloudflare's `remote-mcp-cf-access` template, with tokens kept in a KV namespace.
+  - Community reports show claude.ai connectors sometimes failing against servers sitting behind a plain Access rule. That is why the connector does its own OAuth and has no Access rule in front of it.
 
 ## Approaches considered
 
@@ -58,6 +71,16 @@ Success looks like this: one email each morning, plus one Today page, together t
    - Side tables hold only what phase 2 adds, so the importer never touches them.
    - `ON DELETE CASCADE` cleans up after a deleted item.
    - CHECK constraints guard the value lists, as in phase 1.
+
+**Getting chat updates into HQ:**
+
+1. **Paste only.** Simple, but every update needs copying and remembering. Kept as the fallback.
+2. **Owner processes claude.ai data exports with Claude Code.** No setup, but slow and occasional. Not built; it can be done ad hoc.
+3. **Connector at `/mcp` on the hub Worker.** One Worker, but `/admin`'s Access rule and Astro's routing would sit in the OAuth flow's way.
+4. **Separate connector Worker `blessedshoh-hq-mcp` on `hq-mcp.blessedshoh.dev` (chosen),** binding the same D1 database:
+   - It has its own OAuth with Access as the login.
+   - The hub stays as it is.
+   - It imports HQ logic straight from `hub/src/lib`, so a status change or touch behaves exactly the same from a chat as from HQ.
 
 ## Design
 
@@ -171,6 +194,66 @@ The item's `deadline` becomes `follow_up`, but only for stage `sent`. The import
 - **Dashboard:** three new tiles: missing required documents (open programs), letters pending, follow-ups due.
 - **Nav tabs:** Today · Dashboard · Board · Calendar · Items · Documents · Referees · Contacts · Firms · Import · + Add item.
 
+### Update blocks (paste route)
+
+The same JSON shape as the exports, marked as a partial update:
+
+```json
+{ "hq_update": 1, "source": "career",
+  "items": [
+    { "id": "app-example-analyst", "status": "submitted", "submitted": "2026-12-04",
+      "next_action": "Wait for the online test" },
+    { "id": "contact-jane-doe", "type": "contact", "title": "Jane Doe", "organization": "Example Bank",
+      "status": "submitted", "related_ids": ["app-example-analyst"] }
+  ],
+  "touches": [ { "contact": "contact-jane-doe", "day": "2026-12-04", "channel": "email",
+                 "direction": "out", "summary": "Cold email about the analyst role" } ],
+  "letters": [ { "referee": "contact-prof-example", "app": "program-example-msc", "status": "agreed" } ],
+  "requirements": [ { "doc": "doc-example-cv", "app": "program-example-msc", "status": "ready" } ],
+  "firms": [ { "name": "Example Bank", "app_limit": 3 } ] }
+```
+
+- **Items** match by `(source, id)`:
+  - An existing item changes only the fields given.
+  - A new item needs `type`, `title` and `status`, with the same defaults as the importer.
+  - Updates are the owner's latest word, so they apply even to items edited in HQ, and they set `edited_at`.
+- **`related_ids` in an update only adds links.** Nothing is ever removed by an update.
+- **The other arrays** use the same write functions as the HQ pages. A touch applies the touch rules.
+- **References** (`contact`, `app`, `doc`, `referee`) are export ids. They are looked up in the update's source first, then in any source. An unknown id is a problem shown in the preview, and nothing is applied until it's fixed.
+- **Problems:** the same all-at-once problem report as `parseExport`.
+- **Where it's accepted:** the import page (preview, then confirm) and the import script.
+- **The Project instruction:**
+  - The import page has a "Claude instructions" panel with a copy button. It holds the text the owner pastes into the Claude Project's custom instructions: the update format, the allowed types, statuses and stages, and when to use it.
+  - It tells Claude to use the connector when it's available, and otherwise to end the reply with an update block.
+  - The text is generated from the constants in `lib/hq.ts`, so it never drifts from the schema.
+
+### HQ connector (`site/hq-mcp`, Worker `blessedshoh-hq-mcp`)
+
+- **Endpoint:** `https://hq-mcp.blessedshoh.dev/mcp` (Streamable HTTP).
+- **Auth:** OAuth through `workers-oauth-provider`, logging in through Access for SaaS (email code, as for the admin).
+  - On callback, the Access identity's email must equal the `HQ_OWNER_EMAIL` secret; anything else gets no token.
+  - Tokens live in KV `HQ_MCP_OAUTH`.
+- **Data:** binds the same D1 database `blessedshoh-hub`. No public HTTP routes other than the OAuth endpoints and `/mcp`.
+- **Tools.** Every one runs through the same `lib` functions as the HQ pages, and every write is logged in `changes` (who = `claude-connector`).
+
+  | Tool | Kind | Does |
+  |---|---|---|
+  | `hq_today` | read | The Today digest as text |
+  | `hq_search` | read | Items by text, source, type, status, due window |
+  | `hq_get` | read | One item with links, checklist, letters, touches, CRM state |
+  | `hq_firms` | read | Firm limits and usage |
+  | `hq_add_item` | write | New item (source `manual` unless given) |
+  | `hq_update_item` | write | Change fields on an item (by HQ id or export id) |
+  | `hq_log_touch` | write | Log a contact touch; applies touch rules |
+  | `hq_set_stage` | write | Change a contact's stage |
+  | `hq_set_letter` | write | Create/update a referee letter |
+  | `hq_set_requirement` | write | Create/update a checklist cell |
+  | `hq_set_firm` | write | Create/update a firm's limit and notes |
+  | `hq_apply_update` | write | Apply a whole update block (same as the paste route) |
+
+- **What's left out on purpose:** there is no delete tool and no raw SQL. Tool descriptions say each change is logged and that deleting happens only in HQ.
+- **Shared code:** the connector imports from `../hub/src/lib`. Pure logic stays in `hq.ts`; the D1 functions stay in `hq-db.ts` (plus the new phase 2 modules). Nothing is copied.
+
 ### Reminder rules (one function, `buildDigest(db, today)`, used by the page and the email)
 
 | Section | Rule |
@@ -195,6 +278,8 @@ The item's `deadline` becomes `follow_up`, but only for stage `sent`. The import
 
 1. In the Cloudflare dashboard, turn on Email Routing for blessedshoh.dev. The domain has no MX records today, so nothing breaks. Then add and verify the inbox that should receive HQ email.
 2. Run `pnpm exec wrangler secret put HQ_EMAIL_TO` from `site/hub` and enter that address.
+3. In Cloudflare Zero Trust, add an "Access for SaaS" OIDC application for the connector, with the redirect URL `https://hq-mcp.blessedshoh.dev/callback`. Store its client id, client secret and URLs as connector secrets, along with `HQ_OWNER_EMAIL`. The builder gives exact steps. The owner types the secret values; Claude never sees them.
+4. In claude.ai: Settings → Connectors → Add custom connector → `https://hq-mcp.blessedshoh.dev/mcp`, then sign in with the email code.
 
 ### Testing
 
@@ -219,6 +304,16 @@ The item's `deadline` becomes `follow_up`, but only for stage `sent`. The import
   - the import preview and run with a real export
   - "Send today's email now": locally Miniflare writes the message to a file instead of sending
   - signed-out requests to every new route redirect to Access (after deploy)
+- **Update blocks:**
+  - partial changes touch only the given fields
+  - links are only added
+  - unknown references block the whole update
+  - touches, letters, cells and firms are applied
+  - the Project instruction text includes every current type, status and stage
+- **Connector:**
+  - Tool handlers are tested against the D1 shim.
+  - `/mcp` with no token or a forged token returns 401, and a token for a different email is refused at callback (unit-tested with a fake identity).
+  - After deploy, an end-to-end check from Claude Code and from claude.ai, done with the owner signing in.
 
 ## Left to the builder
 
