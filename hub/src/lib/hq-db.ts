@@ -2,6 +2,7 @@
 // checked the admin's sign-in by then. Every write is logged in the same batch.
 
 import { logStatement } from "./admin.ts";
+import { Invalid } from "./validate.ts";
 import {
   BOARD_DEFAULT_TYPES,
   DATE_FIELDS,
@@ -200,7 +201,8 @@ export async function saveItem(db: D1Database, who: string, id: number | null, p
 
 export async function setStatus(db: D1Database, who: string, id: number, status: Status) {
   const row = await db.prepare("SELECT title, status FROM hq_items WHERE id = ?").bind(id).first<{ title: string; status: string }>();
-  if (!row || row.status === status) return;
+  if (!row) throw new Invalid("That card could not be found.");
+  if (row.status === status) return;
   await db.batch([
     db.prepare("UPDATE hq_items SET status = ?, edited_at = datetime('now'), updated_at = datetime('now') WHERE id = ?").bind(status, id),
     logStatement(db, who, "hq", `Moved "${row.title}" from ${row.status} to ${status}`),

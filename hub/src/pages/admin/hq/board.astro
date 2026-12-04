@@ -1,5 +1,6 @@
 ---
-// HQ board: one column per status. Changing a card's status saves at once.
+// HQ board: one column per status. Drag a card to another column, or pick its status, and it
+// saves at once. Without JavaScript the status menu and Move button post the form.
 import "../../../styles/hq.css";
 import { env } from "cloudflare:workers";
 import HqNav from "../../../components/HqNav.astro";
@@ -28,14 +29,18 @@ const q = filterQuery(filters);
 let problem: string | null = null;
 
 if (Astro.request.method === "POST") {
+  // The board's script asks for JSON: 204 when saved, 400 with the reason when not.
+  const json = (Astro.request.headers.get("accept") ?? "").includes("application/json");
   const form = await Astro.request.formData();
   const id = Number(form.get("id"));
   try {
-    if (!Number.isInteger(id)) throw new Invalid("That card could not be found.");
+    if (!Number.isInteger(id) || id <= 0) throw new Invalid("That card could not be found.");
     await setStatus(env.DB, Astro.locals.admin ?? "", id, statusFromForm(form));
+    if (json) return new Response(null, { status: 204 });
     return Astro.redirect(`/admin/hq/board${q}#card-${id}`, 303);
   } catch (error) {
     if (!(error instanceof Invalid)) throw error;
+    if (json) return Response.json({ error: error.message }, { status: 400 });
     problem = error.message;
   }
 }
@@ -59,17 +64,18 @@ const dueClass = (day: string) => {
 
 <Admin title="HQ · board" problem={problem}>
   <HqNav current="board" filters={filters} hint={hint} />
-  <p class="help count">{items.length} cards</p>
+  <p class="help count">{items.length} cards · drag a card to another column to change its status</p>
+  <p class="help board-status" id="board-status" role="status" aria-live="polite"></p>
 
   <div class="board">
     {shown.map((status) => (
-      <section class="col" aria-label={STATUS_LABELS[status]}>
+      <section class="col" aria-label={STATUS_LABELS[status]} data-status={status} data-label={STATUS_LABELS[status]}>
         <h2>
           {STATUS_LABELS[status]} <span class="num">{columns.get(status)!.length}</span>
         </h2>
         {columns.get(status)!.map((it) => (
-          <article class="card" id={`card-${it.id}`}>
-            <a class="title" href={`/admin/hq/items/${it.id}${q}`}><span class={`hq-prio ${it.priority}`} />{it.title}</a>
+          <article class="card" id={`card-${it.id}`} data-id={it.id} draggable="true">
+            <a class="title" draggable="false" href={`/admin/hq/items/${it.id}${q}`}><span class={`hq-prio ${it.priority}`} />{it.title}</a>
             {it.organization && <div class="org">{it.organization}</div>}
             <div class="hq-tags">
               <span class={`hq-tag src-${it.source}`}>{SOURCE_LABELS[it.source as Source]}</span>
@@ -93,10 +99,94 @@ const dueClass = (day: string) => {
 </Admin>
 
 <script>
-  // With JavaScript, choosing a status saves straight away; the Move button is the fallback.
+  // With JavaScript, a drop or a new status saves in the background and the card moves at once;
+  // if saving fails it goes back where it was and the reason shows above the board. The Move
+  // button is the fallback without JavaScript.
+  const line = document.querySelector<HTMLElement>("#board-status");
+  const say = (text: string, bad = false) => {
+    if (!line) return;
+    line.textContent = text;
+    line.classList.toggle("bad", bad);
+  };
+  const column = (status: string) => document.querySelector<HTMLElement>(`.col[data-status="${CSS.escape(status)}"]`);
+  const recount = () => {
+    for (const col of document.querySelectorAll<HTMLElement>(".col[data-status]")) {
+      const num = col.querySelector(".num");
+      if (num) num.textContent = String(col.querySelectorAll(".card").length);
+    }
+  };
+
+  /** Moves a card to a column and saves; false when that column isn't on the page. */
+  async function move(card: HTMLElement, to: string): Promise<boolean> {
+    const from = card.closest<HTMLElement>(".col");
+    const target = column(to);
+    const select = card.querySelector<HTMLSelectElement>("select");
+    if (!from || !target) return false;
+    if (from === target) return true;
+    const was = from.dataset.status ?? "";
+    const after = card.nextElementSibling;
+    target.appendChild(card);
+    if (select) select.value = to;
+    recount();
+    const title = card.querySelector(".title")?.textContent?.trim() ?? "Card";
+    const body = new FormData();
+    body.set("id", card.dataset.id ?? "");
+    body.set("status", to);
+    try {
+      const res = await fetch(location.pathname + location.search, { method: "POST", headers: { Accept: "application/json" }, body });
+      if (!res.ok) {
+        const reply = await res.json().catch(() => ({}));
+        throw new Error(reply.error ?? `Saving failed (${res.status}).`);
+      }
+      say(`Moved "${title}" to ${target.dataset.label}.`);
+    } catch (error) {
+      from.insertBefore(card, after);
+      if (select) select.value = was;
+      recount();
+      say(`"${title}" stayed in ${from.dataset.label}: ${(error as Error).message}`, true);
+    }
+    return true;
+  }
+
   for (const form of document.querySelectorAll<HTMLFormElement>("form.move")) {
     form.querySelector("button")?.setAttribute("hidden", "");
-    form.querySelector("select")?.addEventListener("change", () => form.requestSubmit());
+    const select = form.querySelector("select");
+    select?.addEventListener("change", async () => {
+      const card = form.closest<HTMLElement>(".card");
+      // A status whose column isn't shown (an empty one) falls back to posting the form.
+      if (!card || !(await move(card, select.value))) form.requestSubmit();
+    });
+  }
+
+  let dragged: HTMLElement | null = null;
+  for (const card of document.querySelectorAll<HTMLElement>(".card[draggable]")) {
+    card.addEventListener("dragstart", (e) => {
+      dragged = card;
+      card.classList.add("dragging");
+      e.dataTransfer?.setData("text/plain", card.dataset.id ?? "");
+      if (e.dataTransfer) e.dataTransfer.effectAllowed = "move";
+    });
+    card.addEventListener("dragend", () => {
+      card.classList.remove("dragging");
+      dragged = null;
+      for (const col of document.querySelectorAll(".col.over")) col.classList.remove("over");
+    });
+  }
+  for (const col of document.querySelectorAll<HTMLElement>(".col[data-status]")) {
+    col.addEventListener("dragover", (e) => {
+      if (!dragged) return;
+      e.preventDefault();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
+      col.classList.add("over");
+    });
+    col.addEventListener("dragleave", (e) => {
+      if (!col.contains(e.relatedTarget as Node | null)) col.classList.remove("over");
+    });
+    col.addEventListener("drop", (e) => {
+      e.preventDefault();
+      col.classList.remove("over");
+      if (dragged) void move(dragged, col.dataset.status ?? "");
+    });
   }
 </script>
 
@@ -140,6 +230,23 @@ const dueClass = (day: string) => {
   }
   .card:target {
     border-color: var(--accent);
+  }
+  .card[draggable="true"] {
+    cursor: grab;
+  }
+  .card.dragging {
+    opacity: 0.45;
+  }
+  .col.over {
+    border-color: var(--accent);
+    background: color-mix(in srgb, var(--accent) 7%, transparent);
+  }
+  .board-status {
+    min-height: 1.4em;
+    margin: -6px 0 8px;
+  }
+  .board-status.bad {
+    color: var(--bad, #e06c5a);
   }
   .title {
     color: var(--ink);
