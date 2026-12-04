@@ -89,3 +89,37 @@ test("the importer seeds networking state for each contact, once", () => {
   raw.exec(importSql(parseExport(contactExport), { overwrite: true, now: "2026-12-04 01:00:00" }));
   assert.equal(raw.prepare("SELECT stage FROM hq_contacts").get().stage, "replied");
 });
+
+// --- phase 2 forms ----------------------------------------------------------------------
+
+import { cellFromForm, contactInfoFromForm, firmFromForm, letterFromForm, touchFromForm } from "../src/lib/hq.ts";
+
+const form = (entries) => {
+  const f = new FormData();
+  for (const [k, v] of Object.entries(entries)) f.set(k, v);
+  return f;
+};
+
+test("form checks: cells, letters, touches, firms and contact details", () => {
+  assert.deepEqual(cellFromForm(form({ requirement: "optional", status: "drafting", note: " template " })), { requirement: "optional", status: "drafting", note: "template" });
+  assert.throws(() => cellFromForm(form({ requirement: "maybe", status: "ready" })), /required/);
+
+  // Only the fields present change, so a "Reminder sent" button can send one date.
+  assert.deepEqual(letterFromForm(form({ reminded_on: "2026-12-10" })), { reminded_on: "2026-12-10" });
+  assert.deepEqual(letterFromForm(form({ status: "agreed", due: "" })), { status: "agreed", due: null });
+  assert.throws(() => letterFromForm(form({ due: "2026-02-30" })), /real calendar day/);
+
+  assert.deepEqual(touchFromForm(form({ direction: "out", channel: "linkedin", day: "", summary: "Invite" }), "2026-12-04"), {
+    day: "2026-12-04", channel: "linkedin", direction: "out", summary: "Invite",
+  });
+  assert.throws(() => touchFromForm(form({ direction: "sideways" }), "2026-12-04"), /wrote to them/);
+
+  assert.deepEqual(firmFromForm(form({ name: " Example Bank ", app_limit: "3", used_outside: "", sponsorship: "no", notes: "" })), {
+    name: "Example Bank", app_limit: 3, used_outside: 0, sponsorship: "no", notes: "",
+  });
+  assert.equal(firmFromForm(form({ name: "X", app_limit: "" })).app_limit, null);
+  assert.throws(() => firmFromForm(form({ name: "X", app_limit: "-1" })), /whole number/);
+
+  assert.throws(() => contactInfoFromForm(form({ email: "not an email" })), /email address/);
+  assert.throws(() => contactInfoFromForm(form({ email: "", linkedin: "javascript:alert(1)" })), /https/);
+});

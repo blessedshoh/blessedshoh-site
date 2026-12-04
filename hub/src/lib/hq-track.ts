@@ -1,0 +1,407 @@
+// HQ phase 2's tracking data: the document checklist, referee letters, networking and firm
+// limits. These tables are HQ's own (an import never writes them). Every write is logged
+// in the same batch, like the rest of the admin.
+
+import { logStatement } from "./admin.ts";
+import {
+  COLUMN_TYPES,
+  OPEN_STATUSES,
+  STATUSES,
+  USED_STATUSES,
+  applyTouch,
+  filterWhere,
+  parseContactDetails,
+  stageChange,
+  stageFromStatus,
+  type CellStatus,
+  type Channel,
+  type ContactState,
+  type Filters,
+  type LetterStatus,
+  type Requirement,
+  type Sponsorship,
+  type Stage,
+  type Status,
+} from "./hq.ts";
+import { Invalid } from "./validate.ts";
+
+const list = (values: readonly string[]) => values.map((v) => `'${v}'`).join(", "); // fixed lists only, never user input
+const OPEN = list(OPEN_STATUSES);
+const COLUMNS = list(COLUMN_TYPES);
+/** The stage a contact without networking state yet is shown in. */
+const DEFAULT_STAGE = (alias: string) => `CASE ${alias}.status ${STATUSES.map((s) => `WHEN '${s}' THEN '${stageFromStatus(s)}'`).join(" ")} END`;
+const ids = (values: number[]) => JSON.stringify([...new Set(values)]);
+
+async function itemOf(db: D1Database, id: number) {
+  return db.prepare("SELECT id, type, title, status, deadline FROM hq_items WHERE id = ?").bind(id).first<{ id: number; type: string; title: string; status: Status; deadline: string | null }>();
+}
+
+async function mustBe(db: D1Database, id: number, types: readonly string[], what: string) {
+  const it = await itemOf(db, id);
+  if (!it) throw new Invalid(`Item ${id} was not found.`);
+  if (!types.includes(it.type)) throw new Invalid(`"${it.title}" is not ${what}.`);
+  return it;
+}
+
+// --- the document checklist ------------------------------------------------------------
+
+export interface Cell {
+  requirement: Requirement;
+  status: CellStatus;
+  note: string;
+  /** False for a document merely linked in an export: shown as required until saved. */
+  saved: boolean;
+}
+
+export interface MatrixDoc {
+  id: number;
+  title: string;
+  status: Status;
+  source: string;
+}
+
+export interface MatrixApp extends MatrixDoc {
+  type: string;
+  organization: string;
+  deadline: string | null;
+  required: number;
+  missing: number;
+}
+
+const DONE_CELL: readonly CellStatus[] = ["ready", "uploaded"];
+
+/**
+ * Rows are documents, columns are open applications, programs and scholarships. A pair
+ * appears when an export linked them or a cell was saved; cells are keyed "doc:app".
+ */
+export async function matrix(db: D1Database, f: Filters): Promise<{ docs: MatrixDoc[]; apps: MatrixApp[]; cells: Record<string, Cell> }> {
+  const { sql, binds } = filterWhere({ ...f, types: [], statuses: [] }, "a");
+  const { results: pairs } = await db
+    .prepare(
+      `SELECT DISTINCT p.doc_id, p.app_id FROM (
+         SELECT d.id AS doc_id, a.id AS app_id FROM hq_links l
+           JOIN hq_items d ON d.id IN (l.from_item, l.to_item) AND d.type = 'document'
+           JOIN hq_items a ON a.id IN (l.from_item, l.to_item) AND a.id != d.id AND a.type IN (${COLUMNS})
+         UNION SELECT doc_id, app_id FROM hq_requirements
+       ) p
+       JOIN hq_items a ON a.id = p.app_id JOIN hq_items d ON d.id = p.doc_id
+       WHERE a.status IN (${OPEN}) AND d.status != 'dropped' AND ${sql}`,
+    )
+    .bind(...binds)
+    .all<{ doc_id: number; app_id: number }>();
+  if (pairs.length === 0) return { docs: [], apps: [], cells: {} };
+
+  const [docs, apps, saved] = await db.batch<Record<string, unknown>>([
+    db.prepare("SELECT id, title, status, source FROM hq_items WHERE id IN (SELECT value FROM json_each(?)) ORDER BY title").bind(ids(pairs.map((p) => p.doc_id))),
+    db
+      .prepare(
+        "SELECT id, title, status, source, type, organization, deadline FROM hq_items WHERE id IN (SELECT value FROM json_each(?)) ORDER BY deadline IS NULL, deadline, title",
+      )
+      .bind(ids(pairs.map((p) => p.app_id))),
+    db.prepare("SELECT doc_id, app_id, requirement, status, note FROM hq_requirements WHERE app_id IN (SELECT value FROM json_each(?))").bind(ids(pairs.map((p) => p.app_id))),
+  ]);
+  const docRows = docs.results as unknown as MatrixDoc[];
+  const docStatus = new Map(docRows.map((d) => [d.id, d.status]));
+  const cells: Record<string, Cell> = {};
+  for (const p of pairs) {
+    cells[`${p.doc_id}:${p.app_id}`] = { requirement: "required", status: docStatus.get(p.doc_id) === "done" ? "ready" : "missing", note: "", saved: false };
+  }
+  for (const r of saved.results as unknown as { doc_id: number; app_id: number; requirement: Requirement; status: CellStatus; note: string }[]) {
+    const key = `${r.doc_id}:${r.app_id}`;
+    if (key in cells) cells[key] = { requirement: r.requirement, status: r.status, note: r.note, saved: true };
+  }
+  const appRows = (apps.results as unknown as Omit<MatrixApp, "required" | "missing">[]).map((a) => {
+    const mine = docRows.map((d) => cells[`${d.id}:${a.id}`]).filter((c) => c && c.requirement === "required");
+    return { ...a, required: mine.length, missing: mine.filter((c) => !DONE_CELL.includes(c.status)).length };
+  });
+  return { docs: docRows, apps: appRows, cells };
+}
+
+export async function saveCell(db: D1Database, who: string, docId: number, appId: number, c: { requirement: Requirement; status: CellStatus; note: string }) {
+  const doc = await mustBe(db, docId, ["document"], "a document");
+  const app = await mustBe(db, appId, COLUMN_TYPES, "an application, program or scholarship");
+  await db.batch([
+    db
+      .prepare(
+        `INSERT INTO hq_requirements (doc_id, app_id, requirement, status, note) VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT (doc_id, app_id) DO UPDATE SET requirement = excluded.requirement, status = excluded.status,
+         note = excluded.note, updated_at = datetime('now')`,
+      )
+      .bind(docId, appId, c.requirement, c.status, c.note),
+    logStatement(db, who, "hq", `Checklist: "${doc.title}" for "${app.title}" is ${c.requirement.replace("_", " ")}, ${c.status}`),
+  ]);
+}
+
+/** Required documents not yet ready, over every open program (for the dashboard). */
+export async function missingDocuments(db: D1Database, f: Filters) {
+  const m = await matrix(db, f);
+  return { missing: m.apps.reduce((n, a) => n + a.missing, 0), programs: m.apps.filter((a) => a.missing > 0).length };
+}
+
+// --- referee letters ---------------------------------------------------------------------
+
+export interface Letter {
+  referee_id: number;
+  app_id: number;
+  app_title: string;
+  app_status: Status;
+  status: LetterStatus;
+  due: string | null;
+  /** Its own due date, or the program's deadline. */
+  due_effective: string | null;
+  requested_on: string | null;
+  reminded_on: string | null;
+  submitted_on: string | null;
+  note: string;
+}
+
+export interface Referee {
+  id: number;
+  title: string;
+  organization: string;
+  email: string;
+  letters: Letter[];
+}
+
+export type LetterPatch = Partial<{ status: LetterStatus; due: string | null; requested_on: string | null; reminded_on: string | null; submitted_on: string | null; note: string }>;
+const LETTER_FIELDS = ["status", "due", "requested_on", "reminded_on", "submitted_on", "note"] as const;
+
+/** Creates networking state for a contact that has none yet (a no-op otherwise). */
+const ensureContact = (db: D1Database, itemId: number) =>
+  db.prepare(`INSERT OR IGNORE INTO hq_contacts (item_id, stage) SELECT i.id, ${DEFAULT_STAGE("i")} FROM hq_items i WHERE i.id = ? AND i.type = 'contact'`).bind(itemId);
+
+export async function referees(db: D1Database): Promise<Referee[]> {
+  const [people, letters] = await db.batch<Record<string, unknown>>([
+    db.prepare(
+      `SELECT i.id, i.title, i.organization, i.details, COALESCE(c.email, '') AS email FROM hq_items i LEFT JOIN hq_contacts c ON c.item_id = i.id
+       WHERE i.type = 'contact' AND (c.is_referee = 1 OR i.id IN (SELECT referee_id FROM hq_letters)) ORDER BY i.title`,
+    ),
+    db.prepare(
+      `SELECT l.*, a.title AS app_title, a.status AS app_status, COALESCE(l.due, a.deadline) AS due_effective
+       FROM hq_letters l JOIN hq_items a ON a.id = l.app_id ORDER BY due_effective IS NULL, due_effective, a.title`,
+    ),
+  ]);
+  const byReferee = new Map<number, Letter[]>();
+  for (const l of letters.results as unknown as Letter[]) byReferee.set(l.referee_id, [...(byReferee.get(l.referee_id) ?? []), l]);
+  return (people.results as unknown as { id: number; title: string; organization: string; details: string; email: string }[]).map((p) => ({
+    id: p.id,
+    title: p.title,
+    organization: p.organization,
+    email: p.email || parseContactDetails(p.details).email,
+    letters: byReferee.get(p.id) ?? [],
+  }));
+}
+
+/** Creates or updates one letter; only the fields given change. */
+export async function saveLetter(db: D1Database, who: string, refereeId: number, appId: number, patch: LetterPatch) {
+  const ref = await mustBe(db, refereeId, ["contact"], "a contact");
+  const app = await mustBe(db, appId, COLUMN_TYPES, "an application, program or scholarship");
+  const given = LETTER_FIELDS.filter((k) => patch[k] !== undefined);
+  const cols = ["referee_id", "app_id", ...given];
+  const update = given.length > 0 ? given.map((k) => `${k} = excluded.${k}`).join(", ") + ", updated_at = datetime('now')" : "updated_at = datetime('now')";
+  await db.batch([
+    ensureContact(db, refereeId),
+    db.prepare("UPDATE hq_contacts SET is_referee = 1 WHERE item_id = ?").bind(refereeId),
+    db
+      .prepare(`INSERT INTO hq_letters (${cols.join(", ")}) VALUES (${cols.map(() => "?").join(", ")}) ON CONFLICT (referee_id, app_id) DO UPDATE SET ${update}`)
+      .bind(refereeId, appId, ...given.map((k) => patch[k] ?? null)),
+    logStatement(db, who, "hq", `Letter from "${ref.title}" for "${app.title}"${patch.status ? `: ${patch.status.replace("_", " ")}` : " updated"}`),
+  ]);
+}
+
+export async function markReferee(db: D1Database, who: string, itemId: number, on: boolean) {
+  const it = await mustBe(db, itemId, ["contact"], "a contact");
+  await db.batch([
+    ensureContact(db, itemId),
+    db.prepare("UPDATE hq_contacts SET is_referee = ?, updated_at = datetime('now') WHERE item_id = ?").bind(on ? 1 : 0, itemId),
+    logStatement(db, who, "hq", `${on ? "Marked" : "Unmarked"} "${it.title}" as a referee`),
+  ]);
+}
+
+/** A new referee: a contact item added here, already marked as a referee. Returns its id. */
+export async function addReferee(db: D1Database, who: string, p: { title: string; organization: string; email: string }): Promise<number> {
+  const title = p.title.trim().slice(0, 300);
+  if (!title) throw new Invalid("Give the referee a name.");
+  const [inserted] = await db.batch([
+    db
+      .prepare("INSERT INTO hq_items (source, ext_id, type, title, organization, status, edited_at) VALUES ('manual', ?, 'contact', ?, ?, 'idea', datetime('now')) RETURNING id")
+      .bind(`manual-${Date.now().toString(36)}`, title, p.organization.trim().slice(0, 300)),
+    logStatement(db, who, "hq", `Added referee "${title}"`),
+  ]);
+  const id = Number((inserted.results[0] as { id: number }).id);
+  await db.prepare("INSERT INTO hq_contacts (item_id, stage, is_referee, email) VALUES (?, 'to_contact', 1, ?)").bind(id, p.email.trim().slice(0, 200)).run();
+  return id;
+}
+
+// --- networking ---------------------------------------------------------------------------
+
+export interface ContactRow extends ContactState {
+  id: number;
+  title: string;
+  organization: string;
+  source: string;
+  status: Status;
+  priority: string;
+  details: string;
+  is_referee: number;
+  email: string;
+  linkedin: string;
+  connection: string;
+  last_touch: string | null;
+}
+
+export interface Touch {
+  id: number;
+  day: string;
+  channel: Channel;
+  direction: "out" | "in";
+  summary: string;
+}
+
+const CONTACT_SELECT = `SELECT i.id, i.title, i.organization, i.source, i.status, i.priority, i.details,
+  COALESCE(c.stage, ${DEFAULT_STAGE("i")}) AS stage, c.follow_up, COALESCE(c.follow_ups_sent, 0) AS follow_ups_sent,
+  COALESCE(c.is_referee, 0) AS is_referee, COALESCE(c.email, '') AS email, COALESCE(c.linkedin, '') AS linkedin,
+  COALESCE(c.connection, '') AS connection, (SELECT MAX(day) FROM hq_touches t WHERE t.item_id = i.id) AS last_touch
+  FROM hq_items i LEFT JOIN hq_contacts c ON c.item_id = i.id WHERE i.type = 'contact'`;
+
+/** Fills in email, connection and LinkedIn from the details when HQ has none stored. */
+const withDetails = (r: ContactRow): ContactRow => {
+  const parsed = parseContactDetails(r.details);
+  return { ...r, email: r.email || parsed.email, linkedin: r.linkedin || parsed.linkedin, connection: r.connection || parsed.connection };
+};
+
+/** Contacts, follow-ups due first, then by name. */
+export async function contactList(db: D1Database, opts: { stage?: Stage; f?: Filters }): Promise<ContactRow[]> {
+  const { sql, binds } = opts.f ? filterWhere({ ...opts.f, types: [], statuses: [] }, "i") : { sql: "1 = 1", binds: [] };
+  const stage = opts.stage ? ` AND COALESCE(c.stage, ${DEFAULT_STAGE("i")}) = ?` : "";
+  const { results } = await db
+    .prepare(`${CONTACT_SELECT} AND ${sql}${stage} ORDER BY c.follow_up IS NULL, c.follow_up, i.title`)
+    .bind(...binds, ...(opts.stage ? [opts.stage] : []))
+    .all<ContactRow>();
+  return results.map(withDetails);
+}
+
+export async function stageCounts(db: D1Database): Promise<{ stage: Stage; n: number }[]> {
+  const { results } = await db
+    .prepare(`SELECT COALESCE(c.stage, ${DEFAULT_STAGE("i")}) AS stage, COUNT(*) AS n FROM hq_items i LEFT JOIN hq_contacts c ON c.item_id = i.id WHERE i.type = 'contact' GROUP BY 1`)
+    .all<{ stage: Stage; n: number }>();
+  return results;
+}
+
+export async function contactState(db: D1Database, itemId: number): Promise<ContactRow | null> {
+  const row = await db.prepare(`${CONTACT_SELECT} AND i.id = ?`).bind(itemId).first<ContactRow>();
+  return row ? withDetails(row) : null;
+}
+
+export async function touches(db: D1Database, itemId: number): Promise<Touch[]> {
+  const { results } = await db.prepare("SELECT id, day, channel, direction, summary FROM hq_touches WHERE item_id = ? ORDER BY day DESC, id DESC").bind(itemId).all<Touch>();
+  return results;
+}
+
+async function mustBeContact(db: D1Database, itemId: number): Promise<ContactRow> {
+  await mustBe(db, itemId, ["contact"], "a contact");
+  return (await contactState(db, itemId))!;
+}
+
+const writeState = (db: D1Database, itemId: number, s: ContactState) =>
+  db.prepare("UPDATE hq_contacts SET stage = ?, follow_up = ?, follow_ups_sent = ?, updated_at = datetime('now') WHERE item_id = ?").bind(s.stage, s.follow_up, s.follow_ups_sent, itemId);
+
+/** Logs a message, call or chat and applies the follow-up rules. Returns the new state. */
+export async function logTouch(db: D1Database, who: string, itemId: number, t: { day: string; channel: Channel; direction: "out" | "in"; summary: string }): Promise<ContactState> {
+  const now = await mustBeContact(db, itemId);
+  const next = applyTouch(now, t);
+  await db.batch([
+    ensureContact(db, itemId),
+    db.prepare("INSERT INTO hq_touches (item_id, day, channel, direction, summary) VALUES (?, ?, ?, ?, ?)").bind(itemId, t.day, t.channel, t.direction, t.summary.slice(0, 1000)),
+    writeState(db, itemId, next),
+    logStatement(db, who, "hq", `${t.direction === "out" ? "Wrote to" : "Heard from"} "${now.title}" (${t.channel}, ${t.day})`),
+  ]);
+  return next;
+}
+
+export async function setStage(db: D1Database, who: string, itemId: number, stage: Stage) {
+  const now = await mustBeContact(db, itemId);
+  if (now.stage === stage) return;
+  await db.batch([ensureContact(db, itemId), writeState(db, itemId, stageChange(now, stage)), logStatement(db, who, "hq", `"${now.title}": ${now.stage} to ${stage}`)]);
+}
+
+export async function saveContactInfo(db: D1Database, who: string, itemId: number, p: { email: string; linkedin: string; connection: string }) {
+  const now = await mustBeContact(db, itemId);
+  await db.batch([
+    ensureContact(db, itemId),
+    db.prepare("UPDATE hq_contacts SET email = ?, linkedin = ?, connection = ?, updated_at = datetime('now') WHERE item_id = ?").bind(p.email, p.linkedin, p.connection, itemId),
+    logStatement(db, who, "hq", `Updated contact details for "${now.title}"`),
+  ]);
+}
+
+// --- firms ------------------------------------------------------------------------------------
+
+export interface FirmInput {
+  name: string;
+  app_limit: number | null;
+  used_outside: number;
+  sponsorship: Sponsorship;
+  notes: string;
+}
+
+export interface Firm extends FirmInput {
+  /** Applications that took a slot (submitted onwards), plus any made outside HQ. */
+  used: number;
+  /** Applications still being prepared, which would take a slot. */
+  open: number;
+  left: number | null;
+  flag: "last" | "full" | null;
+}
+
+const FIRM_SELECT = `SELECT f.name, f.app_limit, f.used_outside, f.sponsorship, f.notes,
+  (SELECT COUNT(*) FROM hq_items i WHERE i.type = 'application' AND trim(i.organization) = f.name COLLATE NOCASE AND i.status IN (${list(USED_STATUSES)})) + f.used_outside AS used,
+  (SELECT COUNT(*) FROM hq_items i WHERE i.type = 'application' AND trim(i.organization) = f.name COLLATE NOCASE AND i.status IN ('idea', 'researching', 'in_progress')) AS open
+  FROM hq_firms f`;
+
+const withFlag = (f: Omit<Firm, "left" | "flag">): Firm => {
+  const left = f.app_limit === null ? null : f.app_limit - f.used;
+  return { ...f, left, flag: left === null ? null : left <= 0 ? "full" : left === 1 ? "last" : null };
+};
+
+export async function firms(db: D1Database): Promise<Firm[]> {
+  const { results } = await db.prepare(`${FIRM_SELECT} ORDER BY f.name COLLATE NOCASE`).all<Omit<Firm, "left" | "flag">>();
+  return results.map(withFlag);
+}
+
+export async function firmFor(db: D1Database, organization: string): Promise<Firm | null> {
+  const name = organization.trim();
+  if (!name) return null;
+  const row = await db.prepare(`${FIRM_SELECT} WHERE f.name = ? COLLATE NOCASE`).bind(name).first<Omit<Firm, "left" | "flag">>();
+  return row ? withFlag(row) : null;
+}
+
+/** Saves a firm by name (case and outer spaces don't matter). */
+export async function saveFirm(db: D1Database, who: string, p: FirmInput) {
+  const name = p.name.trim().slice(0, 200);
+  if (!name) throw new Invalid("Give the firm a name.");
+  await db.batch([
+    db
+      .prepare(
+        `INSERT INTO hq_firms (name, app_limit, used_outside, sponsorship, notes) VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT (name) DO UPDATE SET app_limit = excluded.app_limit, used_outside = excluded.used_outside,
+         sponsorship = excluded.sponsorship, notes = excluded.notes, updated_at = datetime('now')`,
+      )
+      .bind(name, p.app_limit, p.used_outside, p.sponsorship, p.notes.slice(0, 2000)),
+    logStatement(db, who, "hq", `Firm "${name}": ${p.app_limit === null ? "no limit" : `limit ${p.app_limit}`}`),
+  ]);
+}
+
+export async function deleteFirm(db: D1Database, who: string, name: string) {
+  await db.batch([db.prepare("DELETE FROM hq_firms WHERE name = ? COLLATE NOCASE").bind(name.trim()), logStatement(db, who, "hq", `Removed firm "${name.trim()}"`)]);
+}
+
+/** Organizations on applications that have no firm row yet, most applications first. */
+export async function firmSuggestions(db: D1Database): Promise<string[]> {
+  const { results } = await db
+    .prepare(
+      `SELECT trim(organization) AS name, COUNT(*) AS n FROM hq_items WHERE type = 'application' AND trim(organization) != ''
+       AND trim(organization) NOT IN (SELECT name FROM hq_firms) GROUP BY trim(organization) COLLATE NOCASE ORDER BY n DESC, name LIMIT 40`,
+    )
+    .all<{ name: string }>();
+  return results.map((r) => r.name);
+}

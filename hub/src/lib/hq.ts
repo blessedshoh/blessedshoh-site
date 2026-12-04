@@ -494,6 +494,75 @@ export function itemFromForm(form: FormData): ItemInput {
   };
 }
 
+// --- phase 2 forms --------------------------------------------------------------------------
+
+const field = (form: FormData, key: string) => String(form.get(key) ?? "").trim();
+const pickFrom = <T extends string>(list: readonly T[], value: string, what: string): T => {
+  if (!oneOf(list, value)) throw new Invalid(`Pick ${what}; received "${value}".`);
+  return value;
+};
+
+export function stageFromForm(form: FormData): Stage {
+  return pickFrom(STAGES, field(form, "stage"), "a stage");
+}
+
+export function cellFromForm(form: FormData): { requirement: Requirement; status: CellStatus; note: string } {
+  return {
+    requirement: pickFrom(REQUIREMENTS, field(form, "requirement"), "whether it is required"),
+    status: pickFrom(CELL_STATUSES, field(form, "status"), "a document status"),
+    note: field(form, "note").slice(0, 500),
+  };
+}
+
+/** A letter's fields from a form; only the fields present in the form are returned. */
+export function letterFromForm(form: FormData): Partial<{ status: LetterStatus; due: string | null; requested_on: string | null; reminded_on: string | null; submitted_on: string | null; note: string }> {
+  const out: ReturnType<typeof letterFromForm> = {};
+  if (form.has("status")) out.status = pickFrom(LETTER_STATUSES, field(form, "status"), "a letter status");
+  for (const [key, label] of [["due", "Due"], ["requested_on", "Requested"], ["reminded_on", "Reminded"], ["submitted_on", "Submitted"]] as const) {
+    if (form.has(key)) out[key] = isoDay(field(form, key), label);
+  }
+  if (form.has("note")) out.note = field(form, "note").slice(0, 1000);
+  return out;
+}
+
+export function touchFromForm(form: FormData, today: string): { day: string; channel: Channel; direction: "out" | "in"; summary: string } {
+  const direction = field(form, "direction");
+  if (direction !== "out" && direction !== "in") throw new Invalid("Say whether you wrote to them or heard from them.");
+  return {
+    day: isoDay(field(form, "day"), "Day") ?? today,
+    channel: pickFrom(CHANNELS, field(form, "channel") || "email", "a channel"),
+    direction,
+    summary: field(form, "summary").slice(0, 1000),
+  };
+}
+
+export function firmFromForm(form: FormData): { name: string; app_limit: number | null; used_outside: number; sponsorship: Sponsorship; notes: string } {
+  const name = field(form, "name").slice(0, 200);
+  if (!name) throw new Invalid("Give the firm a name.");
+  const count = (key: string, label: string, empty: number | null) => {
+    const raw = field(form, key);
+    if (raw === "") return empty;
+    const n = Number(raw);
+    if (!Number.isInteger(n) || n < 0 || n > 99) throw new Invalid(`${label} must be a whole number from 0 to 99.`);
+    return n;
+  };
+  return {
+    name,
+    app_limit: count("app_limit", "The limit", null),
+    used_outside: count("used_outside", "Applications outside HQ", 0) ?? 0,
+    sponsorship: pickFrom(SPONSORSHIP, field(form, "sponsorship") || "unknown", "a sponsorship answer"),
+    notes: field(form, "notes").slice(0, 2000),
+  };
+}
+
+export function contactInfoFromForm(form: FormData): { email: string; linkedin: string; connection: string } {
+  const email = field(form, "email").slice(0, 200);
+  if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new Invalid(`"${email}" doesn't look like an email address.`);
+  const linkedin = field(form, "linkedin").slice(0, 300);
+  if (linkedin && !/^https:\/\//i.test(linkedin)) throw new Invalid("The LinkedIn address must start with https://.");
+  return { email, linkedin, connection: field(form, "connection").slice(0, 200) };
+}
+
 export function statusFromForm(form: FormData): Status {
   const status = String(form.get("status") ?? "");
   if (!oneOf(STATUSES, status)) throw new Invalid(`Pick a status; received "${status}".`);
