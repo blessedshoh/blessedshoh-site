@@ -43,6 +43,108 @@ export const DATE_LABELS: Record<DateField, string> = {
   deadline: "Deadline", submitted: "Submitted", decision: "Decision", event: "Event",
 };
 
+// --- phase 2: checklist, letters, networking, firms --------------------------------------
+
+/** A contact's networking stage, left to right as outreach progresses. */
+export const STAGES = ["to_contact", "sent", "replied", "chat_booked", "chat_done", "referral", "no_reply", "bounced"] as const;
+export const LETTER_STATUSES = ["to_ask", "requested", "agreed", "submitted", "declined"] as const;
+export const REQUIREMENTS = ["required", "optional", "not_needed"] as const;
+export const CELL_STATUSES = ["missing", "drafting", "ready", "uploaded"] as const;
+export const CHANNELS = ["email", "linkedin", "call", "chat", "other"] as const;
+export const SPONSORSHIP = ["yes", "no", "unknown"] as const;
+/** An application in one of these has used up one of the firm's slots. */
+export const USED_STATUSES: readonly Status[] = ["submitted", "test", "interview", "offer", "accepted", "rejected"];
+/** The checklist's and the letters' columns: things you apply to. */
+export const COLUMN_TYPES: readonly ItemType[] = ["application", "program", "scholarship"];
+
+export type Stage = (typeof STAGES)[number];
+export type LetterStatus = (typeof LETTER_STATUSES)[number];
+export type Requirement = (typeof REQUIREMENTS)[number];
+export type CellStatus = (typeof CELL_STATUSES)[number];
+export type Channel = (typeof CHANNELS)[number];
+export type Sponsorship = (typeof SPONSORSHIP)[number];
+
+export const STAGE_LABELS: Record<Stage, string> = {
+  to_contact: "To contact", sent: "Sent", replied: "Replied", chat_booked: "Chat booked",
+  chat_done: "Chat done", referral: "Referral", no_reply: "No reply", bounced: "Bounced",
+};
+export const LETTER_LABELS: Record<LetterStatus, string> = {
+  to_ask: "To ask", requested: "Requested", agreed: "Agreed", submitted: "Submitted", declined: "Declined",
+};
+export const REQUIREMENT_LABELS: Record<Requirement, string> = { required: "Required", optional: "Optional", not_needed: "Not needed" };
+export const CELL_LABELS: Record<CellStatus, string> = { missing: "Missing", drafting: "Drafting", ready: "Ready", uploaded: "Uploaded" };
+export const CHANNEL_LABELS: Record<Channel, string> = { email: "Email", linkedin: "LinkedIn", call: "Call", chat: "Chat", other: "Other" };
+
+/** The stage an imported contact starts in, from the status the planning chat gave it. */
+export function stageFromStatus(status: Status): Stage {
+  switch (status) {
+    case "submitted":
+      return "sent";
+    case "in_progress":
+      return "replied";
+    case "interview":
+    case "test":
+      return "chat_booked";
+    case "offer":
+    case "accepted":
+      return "referral";
+    case "done":
+      return "chat_done";
+    case "rejected":
+    case "dropped":
+      return "no_reply";
+    default:
+      return "to_contact";
+  }
+}
+
+/** Email, connection and LinkedIn address, as planning chats write them into details. */
+export function parseContactDetails(details: string): { email: string; connection: string; linkedin: string } {
+  const email = /\bEmail:\s*([^\s,;()<>]+@[^\s,;()<>]+?)[.,;]?(?=\s|$|\()/i.exec(details)?.[1] ?? "";
+  const connection = /\bConnection:\s*([^.\n]+)/i.exec(details)?.[1].trim() ?? "";
+  const linkedin = /https?:\/\/(?:[a-z]{2,3}\.)?linkedin\.com\/in\/[^\s)"'<>]+/i.exec(details)?.[0] ?? "";
+  return { email: email.slice(0, 200), connection: connection.slice(0, 200), linkedin: linkedin.slice(0, 300) };
+}
+
+export interface ContactState {
+  stage: Stage;
+  follow_up: string | null;
+  follow_ups_sent: number;
+}
+
+const FOLLOW_UP_DAYS = 7;
+
+/**
+ * A message to or from a contact. Writing first sets a follow-up a week later; one more
+ * message while still waiting is the follow-up (one, then stop); any reply clears it.
+ */
+export function applyTouch(s: ContactState, t: { day: string; direction: "out" | "in" }): ContactState {
+  const later = addDays(t.day, FOLLOW_UP_DAYS);
+  if (t.direction === "in") {
+    const stage = s.stage === "to_contact" || s.stage === "sent" || s.stage === "no_reply" ? "replied" : s.stage;
+    return { ...s, stage, follow_up: null };
+  }
+  switch (s.stage) {
+    case "to_contact":
+    case "no_reply":
+    case "bounced":
+      return { stage: "sent", follow_up: later, follow_ups_sent: 0 };
+    case "sent":
+      // The first message logged twice on one day is not a follow-up.
+      if (s.follow_ups_sent === 0 && s.follow_up === later) return s;
+      return { ...s, follow_up: later, follow_ups_sent: s.follow_ups_sent + 1 };
+    case "replied":
+      return { ...s, follow_up: later };
+    default:
+      return s;
+  }
+}
+
+/** A stage chosen by hand. Only sent and replied are waiting on the other person. */
+export function stageChange(s: ContactState, stage: Stage): ContactState {
+  return { ...s, stage, follow_up: stage === "sent" || stage === "replied" ? s.follow_up : null };
+}
+
 /** A record as stored: the export's fields, checked and tidied. */
 export interface ItemInput {
   type: ItemType;
@@ -192,6 +294,11 @@ export const sqlString = (value: string | null): string => (value === null ? "NU
  * left alone unless `overwrite` is set, so an older export cannot undo newer edits.
  */
 export function importSql(exp: ParsedExport, options: { overwrite: boolean; now: string }): string {
+  return `${importStatements(exp, options).join("\n")}\n`;
+}
+
+/** importSql's statements one by one, for db.batch. Contacts also get networking state, once. */
+export function importStatements(exp: ParsedExport, options: { overwrite: boolean; now: string }): string[] {
   const q = sqlString;
   const now = q(options.now);
   const lines: string[] = [];
@@ -211,6 +318,16 @@ export function importSql(exp: ParsedExport, options: { overwrite: boolean; now:
         (options.overwrite ? ";" : " WHERE hq_items.edited_at IS NULL OR hq_items.edited_at <= hq_items.imported_at;"),
     );
   }
+  // Networking state is HQ's own: created for a new contact, never overwritten by an import.
+  for (const it of exp.items) {
+    if (it.type !== "contact") continue;
+    const stage = stageFromStatus(it.status);
+    const info = parseContactDetails(it.details);
+    lines.push(
+      `INSERT OR IGNORE INTO hq_contacts (item_id, stage, follow_up, email, linkedin, connection) SELECT id, ${q(stage)}, ${q(stage === "sent" ? it.deadline : null)},` +
+        ` ${q(info.email)}, ${q(info.linkedin)}, ${q(info.connection)} FROM hq_items WHERE source = ${q(exp.source)} AND ext_id = ${q(it.ext_id)};`,
+    );
+  }
   // Links come only from exports, so this source's are rebuilt whole. A related id resolves
   // to the same source's item first, and to another source's only if this one has none.
   lines.push(`DELETE FROM hq_links WHERE from_item IN (SELECT id FROM hq_items WHERE source = ${q(exp.source)});`);
@@ -223,7 +340,7 @@ export function importSql(exp: ParsedExport, options: { overwrite: boolean; now:
       );
     }
   }
-  return `${lines.join("\n")}\n`;
+  return lines;
 }
 
 // --- dates ----------------------------------------------------------------------------

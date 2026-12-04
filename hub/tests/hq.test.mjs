@@ -1,8 +1,6 @@
 // HQ: parsing exports, checking records, the import's upsert rules, dates and filters.
 // The SQL runs for real against the migration in Node's built-in SQLite.
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
-import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 
 import {
@@ -21,15 +19,10 @@ import {
   sqlString,
   todayIn,
 } from "../src/lib/hq.ts";
+import { freshDb as freshDatabase } from "./d1-shim.mjs";
 
-const MIGRATION = readFileSync(new URL("../migrations/0003_hq.sql", import.meta.url), "utf8");
-
-function freshDb() {
-  const db = new DatabaseSync(":memory:");
-  db.exec("PRAGMA foreign_keys = ON;");
-  db.exec(MIGRATION);
-  return db;
-}
+/** A raw node:sqlite database with every migration applied. */
+const freshDb = () => freshDatabase().raw;
 
 const item = (over = {}) => ({
   id: "example-msc",

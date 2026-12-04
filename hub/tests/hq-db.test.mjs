@@ -1,41 +1,11 @@
 // HQ's database code, run unchanged against the real migrations in Node's built-in SQLite
 // through a small adapter with D1's interface (prepare / bind / all / first / run / batch).
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
-import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 
 import { boardItems, dashboard, dateEntries, deleteItem, getItem, listItems, saveItem, setStatus } from "../src/lib/hq-db.ts";
 import { filtersFrom, importSql, parseExport } from "../src/lib/hq.ts";
-
-const migration = (name) => readFileSync(new URL(`../migrations/${name}`, import.meta.url), "utf8");
-
-/** The part of D1's API the hub uses, over node:sqlite. */
-function d1(db) {
-  const returnsRows = (sql) => /^\s*(SELECT|WITH)\b/i.test(sql) || /\bRETURNING\b/i.test(sql);
-  const statement = (sql, args = []) => ({
-    sql,
-    args,
-    bind: (...values) => statement(sql, values),
-    all: async () => ({ results: db.prepare(sql).all(...args) }),
-    first: async () => db.prepare(sql).get(...args) ?? null,
-    run: async () => ({ meta: db.prepare(sql).run(...args) }),
-  });
-  return {
-    prepare: (sql) => statement(sql),
-    batch: async (list) => {
-      db.exec("BEGIN");
-      try {
-        const out = list.map((s) => ({ results: returnsRows(s.sql) ? db.prepare(s.sql).all(...s.args) : (db.prepare(s.sql).run(...s.args), []) }));
-        db.exec("COMMIT");
-        return out;
-      } catch (error) {
-        db.exec("ROLLBACK");
-        throw error;
-      }
-    },
-  };
-}
+import { freshDb } from "./d1-shim.mjs";
 
 const TODAY = "2026-12-03";
 const item = (id, over = {}) => ({
@@ -45,10 +15,7 @@ const item = (id, over = {}) => ({
 });
 
 function seeded() {
-  const raw = new DatabaseSync(":memory:");
-  raw.exec("PRAGMA foreign_keys = ON;");
-  raw.exec(migration("0001_initial.sql"));
-  raw.exec(migration("0003_hq.sql"));
+  const { raw, db } = freshDb();
   const masters = [
     item("late-app", { dates: { deadline: "2026-12-01" }, next_action: "Submit now", priority: "high" }),
     item("late-but-submitted", { status: "submitted", dates: { deadline: "2026-11-20" } }),
@@ -64,7 +31,7 @@ function seeded() {
   ];
   raw.exec(importSql(parseExport(JSON.stringify({ source: "masters", items: masters })), { overwrite: false, now: "2026-12-03 01:00:00" }));
   raw.exec(importSql(parseExport(JSON.stringify({ source: "career", items: career })), { overwrite: false, now: "2026-12-03 01:00:00" }));
-  return { raw, db: d1(raw) };
+  return { raw, db };
 }
 
 const f = (qs = "") => filtersFrom(new URLSearchParams(qs));
