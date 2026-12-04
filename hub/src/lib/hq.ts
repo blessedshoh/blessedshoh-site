@@ -185,9 +185,9 @@ export interface ParsedExport {
 }
 
 const ISO_DAY = /^\d{4}-\d{2}-\d{2}$/;
-const EXT_ID = /^[a-z0-9][a-z0-9-]{0,119}$/;
+export const EXT_ID = /^[a-z0-9][a-z0-9-]{0,119}$/;
 
-const oneOf = <T extends string>(list: readonly T[], value: unknown): value is T => typeof value === "string" && (list as readonly string[]).includes(value);
+export const oneOf = <T extends string>(list: readonly T[], value: unknown): value is T => typeof value === "string" && (list as readonly string[]).includes(value);
 
 /** A real calendar day as YYYY-MM-DD, or null for an empty value. */
 export function isoDay(value: unknown, what: string): string | null {
@@ -204,7 +204,7 @@ export function isoDay(value: unknown, what: string): string | null {
 const text = (value: unknown, max: number) => (typeof value === "string" ? value.trim().slice(0, max) : "");
 
 /** Only web, mail and Claude links are kept; anything else (javascript:, data:) is refused. */
-function cleanLinks(value: unknown, what: string): string[] {
+export function cleanLinks(value: unknown, what: string): string[] {
   if (value === undefined || value === null) return [];
   if (!Array.isArray(value)) throw new Invalid(`${what}: links must be a list`);
   return value.map((link) => {

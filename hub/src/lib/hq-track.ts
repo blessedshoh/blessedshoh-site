@@ -117,17 +117,21 @@ export async function matrix(db: D1Database, f: Filters): Promise<{ docs: Matrix
   return { docs: docRows, apps: appRows, cells };
 }
 
+/** The upsert behind saveCell, for callers that batch several writes (update blocks). */
+export const cellStatement = (db: D1Database, docId: number, appId: number, c: { requirement: Requirement; status: CellStatus; note: string }) =>
+  db
+    .prepare(
+      `INSERT INTO hq_requirements (doc_id, app_id, requirement, status, note) VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT (doc_id, app_id) DO UPDATE SET requirement = excluded.requirement, status = excluded.status,
+       note = excluded.note, updated_at = datetime('now')`,
+    )
+    .bind(docId, appId, c.requirement, c.status, c.note);
+
 export async function saveCell(db: D1Database, who: string, docId: number, appId: number, c: { requirement: Requirement; status: CellStatus; note: string }) {
   const doc = await mustBe(db, docId, ["document"], "a document");
   const app = await mustBe(db, appId, COLUMN_TYPES, "an application, program or scholarship");
   await db.batch([
-    db
-      .prepare(
-        `INSERT INTO hq_requirements (doc_id, app_id, requirement, status, note) VALUES (?, ?, ?, ?, ?)
-         ON CONFLICT (doc_id, app_id) DO UPDATE SET requirement = excluded.requirement, status = excluded.status,
-         note = excluded.note, updated_at = datetime('now')`,
-      )
-      .bind(docId, appId, c.requirement, c.status, c.note),
+    cellStatement(db, docId, appId, c),
     logStatement(db, who, "hq", `Checklist: "${doc.title}" for "${app.title}" is ${c.requirement.replace("_", " ")}, ${c.status}`),
   ]);
 }
@@ -167,7 +171,7 @@ export type LetterPatch = Partial<{ status: LetterStatus; due: string | null; re
 const LETTER_FIELDS = ["status", "due", "requested_on", "reminded_on", "submitted_on", "note"] as const;
 
 /** Creates networking state for a contact that has none yet (a no-op otherwise). */
-const ensureContact = (db: D1Database, itemId: number) =>
+export const ensureContact = (db: D1Database, itemId: number) =>
   db.prepare(`INSERT OR IGNORE INTO hq_contacts (item_id, stage) SELECT i.id, ${DEFAULT_STAGE("i")} FROM hq_items i WHERE i.id = ? AND i.type = 'contact'`).bind(itemId);
 
 export async function referees(db: D1Database): Promise<Referee[]> {
@@ -192,19 +196,26 @@ export async function referees(db: D1Database): Promise<Referee[]> {
   }));
 }
 
-/** Creates or updates one letter; only the fields given change. */
-export async function saveLetter(db: D1Database, who: string, refereeId: number, appId: number, patch: LetterPatch) {
-  const ref = await mustBe(db, refereeId, ["contact"], "a contact");
-  const app = await mustBe(db, appId, COLUMN_TYPES, "an application, program or scholarship");
+/** The writes behind saveLetter (networking state, the referee flag, the letter), for batching. */
+export function letterStatements(db: D1Database, refereeId: number, appId: number, patch: LetterPatch) {
   const given = LETTER_FIELDS.filter((k) => patch[k] !== undefined);
   const cols = ["referee_id", "app_id", ...given];
   const update = given.length > 0 ? given.map((k) => `${k} = excluded.${k}`).join(", ") + ", updated_at = datetime('now')" : "updated_at = datetime('now')";
-  await db.batch([
+  return [
     ensureContact(db, refereeId),
     db.prepare("UPDATE hq_contacts SET is_referee = 1 WHERE item_id = ?").bind(refereeId),
     db
       .prepare(`INSERT INTO hq_letters (${cols.join(", ")}) VALUES (${cols.map(() => "?").join(", ")}) ON CONFLICT (referee_id, app_id) DO UPDATE SET ${update}`)
       .bind(refereeId, appId, ...given.map((k) => patch[k] ?? null)),
+  ];
+}
+
+/** Creates or updates one letter; only the fields given change. */
+export async function saveLetter(db: D1Database, who: string, refereeId: number, appId: number, patch: LetterPatch) {
+  const ref = await mustBe(db, refereeId, ["contact"], "a contact");
+  const app = await mustBe(db, appId, COLUMN_TYPES, "an application, program or scholarship");
+  await db.batch([
+    ...letterStatements(db, refereeId, appId, patch),
     logStatement(db, who, "hq", `Letter from "${ref.title}" for "${app.title}"${patch.status ? `: ${patch.status.replace("_", " ")}` : " updated"}`),
   ]);
 }
@@ -303,8 +314,11 @@ async function mustBeContact(db: D1Database, itemId: number): Promise<ContactRow
   return (await contactState(db, itemId))!;
 }
 
-const writeState = (db: D1Database, itemId: number, s: ContactState) =>
+export const writeState = (db: D1Database, itemId: number, s: ContactState) =>
   db.prepare("UPDATE hq_contacts SET stage = ?, follow_up = ?, follow_ups_sent = ?, updated_at = datetime('now') WHERE item_id = ?").bind(s.stage, s.follow_up, s.follow_ups_sent, itemId);
+
+export const touchStatement = (db: D1Database, itemId: number, t: { day: string; channel: Channel; direction: "out" | "in"; summary: string }) =>
+  db.prepare("INSERT INTO hq_touches (item_id, day, channel, direction, summary) VALUES (?, ?, ?, ?, ?)").bind(itemId, t.day, t.channel, t.direction, t.summary.slice(0, 1000));
 
 /** Logs a message, call or chat and applies the follow-up rules. Returns the new state. */
 export async function logTouch(db: D1Database, who: string, itemId: number, t: { day: string; channel: Channel; direction: "out" | "in"; summary: string }): Promise<ContactState> {
@@ -312,7 +326,7 @@ export async function logTouch(db: D1Database, who: string, itemId: number, t: {
   const next = applyTouch(now, t);
   await db.batch([
     ensureContact(db, itemId),
-    db.prepare("INSERT INTO hq_touches (item_id, day, channel, direction, summary) VALUES (?, ?, ?, ?, ?)").bind(itemId, t.day, t.channel, t.direction, t.summary.slice(0, 1000)),
+    touchStatement(db, itemId, t),
     writeState(db, itemId, next),
     logStatement(db, who, "hq", `${t.direction === "out" ? "Wrote to" : "Heard from"} "${now.title}" (${t.channel}, ${t.day})`),
   ]);
@@ -375,18 +389,21 @@ export async function firmFor(db: D1Database, organization: string): Promise<Fir
   return row ? withFlag(row) : null;
 }
 
+export const firmStatement = (db: D1Database, p: FirmInput) =>
+  db
+    .prepare(
+      `INSERT INTO hq_firms (name, app_limit, used_outside, sponsorship, notes) VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT (name) DO UPDATE SET app_limit = excluded.app_limit, used_outside = excluded.used_outside,
+       sponsorship = excluded.sponsorship, notes = excluded.notes, updated_at = datetime('now')`,
+    )
+    .bind(p.name.trim().slice(0, 200), p.app_limit, p.used_outside, p.sponsorship, p.notes.slice(0, 2000));
+
 /** Saves a firm by name (case and outer spaces don't matter). */
 export async function saveFirm(db: D1Database, who: string, p: FirmInput) {
   const name = p.name.trim().slice(0, 200);
   if (!name) throw new Invalid("Give the firm a name.");
   await db.batch([
-    db
-      .prepare(
-        `INSERT INTO hq_firms (name, app_limit, used_outside, sponsorship, notes) VALUES (?, ?, ?, ?, ?)
-         ON CONFLICT (name) DO UPDATE SET app_limit = excluded.app_limit, used_outside = excluded.used_outside,
-         sponsorship = excluded.sponsorship, notes = excluded.notes, updated_at = datetime('now')`,
-      )
-      .bind(name, p.app_limit, p.used_outside, p.sponsorship, p.notes.slice(0, 2000)),
+    firmStatement(db, { ...p, name }),
     logStatement(db, who, "hq", `Firm "${name}": ${p.app_limit === null ? "no limit" : `limit ${p.app_limit}`}`),
   ]);
 }

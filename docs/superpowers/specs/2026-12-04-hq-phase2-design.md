@@ -208,6 +208,7 @@ The same JSON shape as the exports, marked as a partial update:
   ],
   "touches": [ { "contact": "contact-jane-doe", "day": "2026-12-04", "channel": "email",
                  "direction": "out", "summary": "Cold email about the analyst role" } ],
+  "stages": [ { "contact": "contact-jane-doe", "stage": "chat_booked" } ],
   "letters": [ { "referee": "contact-prof-example", "app": "program-example-msc", "status": "agreed" } ],
   "requirements": [ { "doc": "doc-example-cv", "app": "program-example-msc", "status": "ready" } ],
   "firms": [ { "name": "Example Bank", "app_limit": 3 } ] }

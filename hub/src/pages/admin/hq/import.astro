@@ -1,0 +1,267 @@
+---
+// HQ import: paste (or open) an update block from a Claude chat, or a whole planning-chat
+// export, check what it would change, then apply it. Nothing is written until "Import".
+import "../../../styles/hq.css";
+import { env } from "cloudflare:workers";
+import HqNav from "../../../components/HqNav.astro";
+import Admin from "../../../layouts/Admin.astro";
+import { SOURCE_LABELS, filtersFrom, parseExport, type ParsedExport } from "../../../lib/hq.ts";
+import {
+  applyImport,
+  applyUpdate,
+  claudeInstructions,
+  isUpdate,
+  parseUpdate,
+  previewImport,
+  previewUpdate,
+  updateSummary,
+  type ImportPreview,
+  type ParsedUpdate,
+  type UpdatePreview,
+} from "../../../lib/hq-update.ts";
+import { Invalid } from "../../../lib/validate.ts";
+
+const filters = filtersFrom(Astro.url.searchParams);
+const who = Astro.locals.admin ?? "";
+const MAX = 2_000_000; // characters; the largest export so far is a small fraction of this
+
+let contents = "";
+let overwrite = false;
+let problems: string[] = [];
+let update: { u: ParsedUpdate; p: UpdatePreview } | null = null;
+let full: { exp: ParsedExport; p: ImportPreview } | null = null;
+
+/** Invalid messages list several problems as "N problem(s) ...:\n- a\n- b". */
+const split = (message: string) => {
+  const [head, ...rest] = message.split("\n- ");
+  return rest.length > 0 ? rest : [head];
+};
+
+if (Astro.request.method === "POST") {
+  const form = await Astro.request.formData();
+  contents = String(form.get("contents") ?? "");
+  overwrite = form.get("overwrite") === "1";
+  const apply = form.get("action") === "apply";
+  try {
+    if (!contents.trim()) throw new Invalid("Paste an update block or an export first.");
+    if (contents.length > MAX) throw new Invalid("That is too long to import here. Use the import script for very large exports.");
+    if (isUpdate(contents)) {
+      const u = parseUpdate(contents);
+      if (apply) {
+        const result = await applyUpdate(env.DB, who, u);
+        return Astro.redirect(`/admin/hq/import?done=${encodeURIComponent(`Update applied: ${updateSummary(result)}.`)}`, 303);
+      }
+      const p = await previewUpdate(env.DB, u);
+      update = { u, p };
+      problems = p.problems;
+    } else {
+      const exp = parseExport(contents);
+      if (apply) {
+        const p = await applyImport(env.DB, who, exp, overwrite);
+        const kept = p.skipped ? `, ${p.skipped} kept because you edited them` : "";
+        return Astro.redirect(`/admin/hq/import?done=${encodeURIComponent(`Imported the ${SOURCE_LABELS[exp.source]} export: ${p.added} added, ${p.updated} updated${kept}.`)}`, 303);
+      }
+      full = { exp, p: await previewImport(env.DB, exp, overwrite) };
+    }
+  } catch (error) {
+    if (!(error instanceof Invalid)) throw error;
+    problems = split(error.message);
+    update = null;
+    full = null;
+  }
+}
+
+const done = Astro.url.searchParams.get("done");
+const notice = done && done.length < 300 ? done : null;
+const instructions = claudeInstructions();
+const ready = problems.length === 0 && (update !== null || full !== null);
+---
+
+<Admin title="HQ · import" notice={notice}>
+  <HqNav current="import" filters={filters} bar={false} />
+
+  <section class="panel">
+    <h2>Paste from Claude</h2>
+    <p class="help">
+      An HQ update block from the end of a Claude reply (the whole reply is fine), or a full planning-chat export (.json or .md). Check first: nothing is written until you press Import.
+    </p>
+    <form method="post" id="paste">
+      <input type="hidden" name="action" value="check" />
+      <label class="row">
+        <span>Update or export</span>
+        <textarea class="field mono" name="contents" rows="12" spellcheck="false" placeholder={'{ "hq_update": 1, "source": "career", "items": [ ... ] }'}>{contents}</textarea>
+      </label>
+      <div class="btns">
+        <label class="btn file">Open a file<input type="file" accept=".json,.md,.txt,application/json,text/markdown,text/plain" id="file" hidden /></label>
+        <label class="check inline"><input type="checkbox" name="overwrite" value="1" checked={overwrite} /> Overwrite my edits (full exports only)</label>
+        <button class="btn solid" type="submit">Check</button>
+      </div>
+    </form>
+  </section>
+
+  {problems.length > 0 && (
+    <section class="panel bad" role="alert">
+      <h2>{problems.length === 1 ? "One problem" : `${problems.length} problems`}; nothing was written</h2>
+      <ul class="problems">{problems.map((p) => <li>{p}</li>)}</ul>
+      <p class="help">Fix these in the text above (or ask Claude for a corrected block) and check again.</p>
+    </section>
+  )}
+
+  {update && (
+    <section class="panel">
+      <h2>Update for {SOURCE_LABELS[update.u.source]}</h2>
+      <ul class="hq-list">
+        {update.p.added.map((a) => <li><span class="tag add">new</span> {a}</li>)}
+        {update.p.changed.map((c) => {
+          const it = update!.u.items.find((i) => c.endsWith(`(${i.ext_id})`));
+          const fields = it ? Object.keys(it.fields).filter((k) => k !== "unconfirmed") : [];
+          return (
+            <li>
+              <span class="tag">change</span> {c}
+              <span class="sub">{fields.length > 0 ? fields.join(", ") : ""}{it && it.related_ids.length > 0 ? `${fields.length > 0 ? " · " : ""}+${it.related_ids.length} link${it.related_ids.length > 1 ? "s" : ""}` : ""}</span>
+            </li>
+          );
+        })}
+      </ul>
+      <p class="counts">{updateSummary(update.p)}</p>
+    </section>
+  )}
+
+  {full && (
+    <section class="panel">
+      <h2>{SOURCE_LABELS[full.exp.source]} export · {full.exp.items.length} items</h2>
+      <dl class="figures">
+        <div><dt>New</dt><dd>{full.p.added}</dd></div>
+        <div><dt>Updated</dt><dd>{full.p.updated}</dd></div>
+        <div><dt>Kept (edited in HQ)</dt><dd>{full.p.skipped}</dd></div>
+        <div><dt>Related links</dt><dd>{full.p.links}</dd></div>
+      </dl>
+      <p class="help">
+        {full.exp.generated_at && `Generated ${full.exp.generated_at}. `}
+        This export's links are rebuilt from it. Documents, letters, contacts' networking and firms in HQ are never touched by an import.
+        {full.p.skipped > 0 && !overwrite && " Tick Overwrite my edits and check again to replace the items you edited."}
+      </p>
+    </section>
+  )}
+
+  {ready && (
+    <form method="post" class="apply">
+      <input type="hidden" name="action" value="apply" />
+      <input type="hidden" name="contents" value={contents} />
+      {overwrite && <input type="hidden" name="overwrite" value="1" />}
+      <button class="btn solid" type="submit">Import</button>
+      <span class="help">{update ? "Applies over edits made in HQ; never deletes anything." : overwrite ? "Replaces items you edited in HQ." : "Items you edited in HQ are kept."}</span>
+    </form>
+  )}
+
+  <details class="panel" id="claude">
+    <summary><h2>Claude instructions</h2></summary>
+    <p class="help">
+      Paste this into the instructions of the Claude Project you plan in. Claude then uses the HQ connector when it's connected, and otherwise ends its replies with an update block to paste above.
+    </p>
+    <textarea class="field mono" rows="14" readonly id="instructions">{instructions}</textarea>
+    <div class="btns">
+      <button class="btn" type="button" id="copy">Copy</button>
+      <span class="help" id="copied" role="status"></span>
+    </div>
+  </details>
+</Admin>
+
+<script>
+  const file = document.querySelector<HTMLInputElement>("#file");
+  const area = document.querySelector<HTMLTextAreaElement>('#paste textarea[name="contents"]');
+  file?.addEventListener("change", async () => {
+    const f = file.files?.[0];
+    if (f && area) area.value = await f.text();
+  });
+  const copy = document.querySelector<HTMLButtonElement>("#copy");
+  const status = document.querySelector<HTMLElement>("#copied");
+  copy?.addEventListener("click", async () => {
+    const text = document.querySelector<HTMLTextAreaElement>("#instructions")?.value ?? "";
+    try {
+      await navigator.clipboard.writeText(text);
+      if (status) status.textContent = "Copied.";
+    } catch {
+      document.querySelector<HTMLTextAreaElement>("#instructions")?.select();
+      if (status) status.textContent = "Select all and copy.";
+    }
+  });
+</script>
+
+<style>
+  .mono {
+    font-family: var(--mono) !important;
+    font-size: 12.5px;
+  }
+  .file {
+    cursor: pointer;
+  }
+  .check.inline {
+    margin: 0;
+  }
+  .panel.bad {
+    border-left: 3px solid var(--bad, #c0392b);
+  }
+  .problems {
+    margin: 0 0 10px;
+    padding-left: 18px;
+    font-family: var(--mono);
+    font-size: 12.5px;
+    line-height: 1.6;
+  }
+  .tag {
+    font: 500 10.5px/1 var(--mono);
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--muted);
+    border: 1px solid var(--line);
+    padding: 2px 5px;
+    margin-right: 6px;
+  }
+  .tag.add {
+    color: var(--accent);
+    border-color: var(--accent);
+  }
+  .counts {
+    margin: 10px 0 0;
+    font-family: var(--mono);
+    font-size: 13px;
+    color: var(--soft);
+  }
+  .figures {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 28px;
+    margin: 0 0 10px;
+  }
+  .figures dt {
+    font: 500 10.5px/1.4 var(--mono);
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    color: var(--muted);
+  }
+  .figures dd {
+    margin: 2px 0 0;
+    font: 500 22px/1.2 var(--mono);
+  }
+  .apply {
+    display: flex;
+    gap: 12px;
+    align-items: center;
+    margin: -6px 0 24px;
+  }
+  details.panel summary {
+    cursor: pointer;
+    list-style: none;
+  }
+  details.panel summary h2 {
+    display: inline;
+  }
+  details.panel summary::before {
+    content: "▸ ";
+    color: var(--muted);
+  }
+  details[open].panel summary::before {
+    content: "▾ ";
+  }
+</style>
