@@ -2,10 +2,10 @@
 // in the same database batch, so the log can never miss an edit.
 
 import { toolSettings } from "@blessedshoh/kit/hub-data";
+import { logStatement } from "./log.ts";
 import { Invalid, type ExampleInput, type ProjectInput } from "./validate.ts";
 
-export const logStatement = (db: D1Database, who: string, area: string, summary: string) =>
-  db.prepare("INSERT INTO changes (who, area, summary) VALUES (?, ?, ?)").bind(who, area, summary.slice(0, 300));
+export { logStatement };
 
 export async function recentChanges(db: D1Database, limit = 12) {
   const { results } = await db

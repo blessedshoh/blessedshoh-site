@@ -5,7 +5,7 @@
 // over edits made in HQ, only ever adds links, and never deletes anything. Every reference is
 // checked first; one problem anywhere and nothing is written.
 
-import { logStatement } from "./admin.ts";
+import { logStatement } from "./log.ts";
 import {
   CELL_STATUSES,
   CHANNELS,

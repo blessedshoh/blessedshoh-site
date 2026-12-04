@@ -4,6 +4,7 @@ packages:
   - hub
   - data
   - bonds
+  - hq-mcp
 allowBuilds:
   esbuild: true
   workerd: true

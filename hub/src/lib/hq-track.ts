@@ -2,7 +2,7 @@
 // limits. These tables are HQ's own (an import never writes them). Every write is logged
 // in the same batch, like the rest of the admin.
 
-import { logStatement } from "./admin.ts";
+import { logStatement } from "./log.ts";
 import {
   COLUMN_TYPES,
   OPEN_STATUSES,

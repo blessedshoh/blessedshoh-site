@@ -1,0 +1,30 @@
+// The HQ connector: a remote MCP server for claude.ai (see README.md for the owner's setup).
+// Deploy from this folder:  pnpm run deploy
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "blessedshoh-hq-mcp",
+  "main": "./src/index.ts",
+  "compatibility_date": "2026-10-01",
+  // global_fetch_strictly_public: the OAuth library fetches Claude's client metadata documents.
+  "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
+  // The hub's database: HQ's tables. Migrations stay with the hub.
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "blessedshoh-hub",
+      "database_id": "63423783-b380-42da-8d64-2b994eec20eb",
+      "migrations_dir": "../hub/migrations"
+    }
+  ],
+  // OAuth clients, grants and tokens (stored hashed and encrypted by the library). Wrangler
+  // creates the namespace on the first deploy.
+  "kv_namespaces": [{ "binding": "OAUTH_KV" }],
+  "routes": [{ "pattern": "hq-mcp.blessedshoh.dev", "custom_domain": true }],
+  // Secrets, set by the owner with `wrangler secret put` (never in this public file):
+  // ACCESS_CLIENT_ID, ACCESS_CLIENT_SECRET, ACCESS_AUTHORIZATION_URL, ACCESS_TOKEN_URL,
+  // ACCESS_JWKS_URL, HQ_OWNER_EMAIL.
+  "workers_dev": false,
+  "preview_urls": false,
+  "send_metrics": false,
+  "observability": { "enabled": true }
+}

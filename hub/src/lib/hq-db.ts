@@ -1,7 +1,7 @@
 // HQ reads and writes. Only /admin/hq pages call these, and the middleware has already
 // checked the admin's sign-in by then. Every write is logged in the same batch.
 
-import { logStatement } from "./admin.ts";
+import { logStatement } from "./log.ts";
 import { Invalid } from "./validate.ts";
 import {
   BOARD_DEFAULT_TYPES,
