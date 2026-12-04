@@ -192,6 +192,14 @@ export const sqlString = (value: string | null): string => (value === null ? "NU
  * left alone unless `overwrite` is set, so an older export cannot undo newer edits.
  */
 export function importSql(exp: ParsedExport, options: { overwrite: boolean; now: string }): string {
+  return `${importStatements(exp, options).join("\n")}\n`;
+}
+
+/**
+ * The same statements one by one, for D1's batch (the dashboard's import page). Kept as a
+ * list because a value may itself hold line breaks, so the joined text cannot be split.
+ */
+export function importStatements(exp: ParsedExport, options: { overwrite: boolean; now: string }): string[] {
   const q = sqlString;
   const now = q(options.now);
   const lines: string[] = [];
@@ -223,7 +231,7 @@ export function importSql(exp: ParsedExport, options: { overwrite: boolean; now:
       );
     }
   }
-  return `${lines.join("\n")}\n`;
+  return lines;
 }
 
 // --- dates ----------------------------------------------------------------------------

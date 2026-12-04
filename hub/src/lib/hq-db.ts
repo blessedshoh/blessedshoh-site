@@ -9,9 +9,11 @@ import {
   STATUSES,
   addDays,
   filterWhere,
+  importStatements,
   type DateField,
   type Filters,
   type ItemInput,
+  type ParsedExport,
   type Status,
 } from "./hq.ts";
 
@@ -215,4 +217,39 @@ export async function deleteItem(db: D1Database, who: string, id: number) {
     db.prepare("DELETE FROM hq_items WHERE id = ?").bind(id),
     logStatement(db, who, "hq", `Deleted "${row.title}"`),
   ]);
+}
+
+// --- import ---------------------------------------------------------------------------
+
+export interface ImportResult {
+  source: string;
+  /** Items in the export. */
+  items: number;
+  /** Items written now (new or updated). */
+  written: number;
+  /** Items left alone because they were edited here after their last import. */
+  kept: number;
+  /** Everything this source now holds in HQ. */
+  total: number;
+}
+
+/**
+ * Imports one parsed export from the dashboard: the same upserts as scripts/hq-import.mjs,
+ * run as one D1 batch (all or nothing) together with its change-log entry.
+ */
+export async function importExport(
+  db: D1Database,
+  who: string,
+  exp: ParsedExport,
+  options: { overwrite: boolean; now?: string },
+): Promise<ImportResult> {
+  const now = options.now ?? new Date().toISOString().replace("T", " ").slice(0, 19); // datetime('now')'s format
+  const statements = importStatements(exp, { overwrite: options.overwrite, now }).map((sql) => db.prepare(sql));
+  await db.batch([...statements, logStatement(db, who, "hq", `Imported ${exp.items.length} ${exp.source} items`)]);
+  const row = await db
+    .prepare("SELECT COUNT(*) AS total, COALESCE(SUM(imported_at = ?), 0) AS written FROM hq_items WHERE source = ?")
+    .bind(now, exp.source)
+    .first<{ total: number; written: number }>();
+  const written = Number(row?.written ?? 0);
+  return { source: exp.source, items: exp.items.length, written, kept: exp.items.length - written, total: Number(row?.total ?? 0) };
 }

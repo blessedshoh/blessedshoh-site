@@ -1,0 +1,83 @@
+---
+// HQ import: paste or upload a planning-chat export (JSON, or Markdown with a ```json block)
+// and it is written straight into the live database, the same way scripts/hq-import.mjs
+// does it. The export is read from the request and never stored anywhere but hq_items.
+import "../../../styles/hq.css";
+import { env } from "cloudflare:workers";
+import HqNav from "../../../components/HqNav.astro";
+import Admin from "../../../layouts/Admin.astro";
+import { importExport, type ImportResult } from "../../../lib/hq-db.ts";
+import { SOURCE_LABELS, TYPES, TYPE_LABELS, filtersFrom, parseExport, type ParsedExport } from "../../../lib/hq.ts";
+import { Invalid } from "../../../lib/validate.ts";
+
+const MAX_BYTES = 2_000_000;
+let problem: string | null = null;
+let result: ImportResult | null = null;
+let checked: ParsedExport | null = null;
+let pasted = "";
+let overwrite = false;
+
+if (Astro.request.method === "POST") {
+  const form = await Astro.request.formData();
+  const file = form.get("file");
+  pasted = String(form.get("export") ?? "");
+  overwrite = form.get("overwrite") === "on";
+  const dryRun = form.get("action") === "check";
+  const contents = file instanceof File && file.size > 0 ? await file.text() : pasted;
+  try {
+    if (!contents.trim()) throw new Invalid("Paste an export or choose a file.");
+    if (contents.length > MAX_BYTES) throw new Invalid("That export is over 2 MB; split it or use scripts/hq-import.mjs.");
+    const exp = parseExport(contents);
+    if (dryRun) checked = exp;
+    else {
+      result = await importExport(env.DB, Astro.locals.admin ?? "", exp, { overwrite });
+      pasted = "";
+    }
+  } catch (error) {
+    if (!(error instanceof Invalid)) throw error;
+    problem = error.message;
+  }
+}
+
+const byType = (exp: ParsedExport) =>
+  TYPES.map((t) => [TYPE_LABELS[t], exp.items.filter((i) => i.type === t).length] as const)
+    .filter(([, n]) => n > 0)
+    .map(([t, n]) => `${t} ${n}`)
+    .join(", ");
+const notice = result
+  ? `${SOURCE_LABELS[result.source as "career" | "masters"]}: ${result.written} of ${result.items} items written` +
+    (result.kept > 0 ? `, ${result.kept} kept because you edited them` : "") +
+    `. HQ now holds ${result.total} ${result.source} items.`
+  : checked
+    ? `Looks good: ${checked.items.length} ${checked.source} items (${byType(checked)}), generated ${checked.generated_at || "?"}. Nothing written yet.`
+    : null;
+---
+
+<Admin title="HQ · import" notice={notice} problem={problem}>
+  <HqNav current="import" filters={filtersFrom(new URLSearchParams())} />
+
+  <h2>Import an export</h2>
+  <p class="help">
+    A planning-chat export: JSON, or a Markdown file with a <code>```json</code> block holding
+    <code>{`{"source": "career" | "masters", "items": [...]}`}</code>. Items are matched on their id, so a newer
+    export updates them; anything you edited here since its last import is kept unless you tick "overwrite".
+  </p>
+
+  {result && <p class="help"><a href={`/admin/hq/items?source=${result.source}`}>See the {result.source} items</a></p>}
+
+  <form method="post" enctype="multipart/form-data" class="hq-import">
+    <label>
+      <span class="k">File</span>
+      <input type="file" name="file" accept=".json,.md,application/json,text/markdown" />
+    </label>
+    <label>
+      <span class="k">Or paste it</span>
+      <textarea name="export" rows="14" spellcheck="false" style="width: 100%; font-family: monospace">{pasted}</textarea>
+    </label>
+    <label class="chip"><input type="checkbox" name="overwrite" checked={overwrite} /><span>Overwrite items I edited here</span></label>
+    <p>
+      <button type="submit" name="action" value="check">Check only</button>
+      <button type="submit" name="action" value="import">Import</button>
+    </p>
+  </form>
+</Admin>

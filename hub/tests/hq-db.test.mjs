@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 
-import { boardItems, dashboard, dateEntries, deleteItem, getItem, listItems, saveItem, setStatus } from "../src/lib/hq-db.ts";
+import { boardItems, dashboard, dateEntries, deleteItem, getItem, importExport, listItems, saveItem, setStatus } from "../src/lib/hq-db.ts";
 import { filtersFrom, importSql, parseExport } from "../src/lib/hq.ts";
 
 const migration = (name) => readFileSync(new URL(`../migrations/${name}`, import.meta.url), "utf8");
@@ -177,4 +177,24 @@ test("a manual item is added, saved and deleted, with its links", async () => {
     raw.prepare("SELECT summary FROM changes WHERE area = 'hq' ORDER BY id").all().map((r) => r.summary),
     ['Added "Call the registrar"', 'Edited "Call the registrar today"', 'Deleted "Call the registrar today"'],
   );
+});
+
+test("the import page: an export goes in as one batch, logged, and edited items are kept", async () => {
+  const { raw, db } = seeded();
+  const before = raw.prepare("SELECT COUNT(*) AS n FROM changes").get().n;
+  // One item with a line break in its details: the statements must not be split on lines.
+  const exp = parseExport(JSON.stringify({ source: "career", items: [
+    item("chat", { type: "contact", status: "interview", details: "line one\nline two" }),
+    item("new-contact", { type: "contact", status: "idea" }),
+  ] }));
+  const first = await importExport(db, "me@example.com", exp, { overwrite: false, now: "2026-12-04 09:00:00" });
+  assert.deepEqual(first, { source: "career", items: 2, written: 2, kept: 0, total: 4 });
+  assert.equal(raw.prepare("SELECT details FROM hq_items WHERE ext_id = 'chat'").get().details, "line one\nline two");
+  assert.equal(raw.prepare("SELECT COUNT(*) AS n FROM changes").get().n, before + 1);
+
+  raw.exec("UPDATE hq_items SET edited_at = '2026-12-04 10:00:00' WHERE ext_id = 'new-contact'");
+  const second = await importExport(db, "me@example.com", exp, { overwrite: false, now: "2026-12-04 11:00:00" });
+  assert.deepEqual(second, { source: "career", items: 2, written: 1, kept: 1, total: 4 });
+  const forced = await importExport(db, "me@example.com", exp, { overwrite: true, now: "2026-12-04 12:00:00" });
+  assert.equal(forced.written, 2);
 });
