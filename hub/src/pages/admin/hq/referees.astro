@@ -1,0 +1,238 @@
+---
+// HQ referees: who is writing recommendation letters, for which programs, and where each
+// letter stands. A referee is a contact; a letter joins a referee to a program.
+import "../../../styles/hq.css";
+import { env } from "cloudflare:workers";
+import HqNav from "../../../components/HqNav.astro";
+import Admin from "../../../layouts/Admin.astro";
+import { addReferee, choices, deleteLetter, markReferee, referees, saveLetter } from "../../../lib/hq-track.ts";
+import {
+  COLUMN_TYPES,
+  LETTER_LABELS,
+  LETTER_STATUSES,
+  countdown,
+  daysBetween,
+  filterQuery,
+  filtersFrom,
+  formatDay,
+  letterFromForm,
+  todayIn,
+} from "../../../lib/hq.ts";
+import { Invalid } from "../../../lib/validate.ts";
+
+const filters = filtersFrom(Astro.url.searchParams);
+const q = filterQuery(filters);
+const today = todayIn();
+const who = Astro.locals.admin ?? "";
+let problem: string | null = null;
+
+const QUICK = {
+  requested: { status: "requested", requested_on: today },
+  reminded: { reminded_on: today },
+  submitted: { status: "submitted", submitted_on: today },
+} as const;
+
+if (Astro.request.method === "POST") {
+  const form = await Astro.request.formData();
+  const action = String(form.get("action") ?? "");
+  const ref = Number(form.get("referee"));
+  const app = Number(form.get("app"));
+  const needIds = () => {
+    if (!Number.isInteger(ref) || ref <= 0) throw new Invalid("Pick a referee.");
+    if (!Number.isInteger(app) || app <= 0) throw new Invalid("Pick a program.");
+  };
+  try {
+    let anchor = "";
+    if (action === "letter") {
+      needIds();
+      await saveLetter(env.DB, who, ref, app, letterFromForm(form));
+      anchor = `#ref-${ref}`;
+    } else if (action in QUICK) {
+      needIds();
+      await saveLetter(env.DB, who, ref, app, QUICK[action as keyof typeof QUICK]);
+      anchor = `#ref-${ref}`;
+    } else if (action === "add-program") {
+      needIds();
+      await saveLetter(env.DB, who, ref, app, {});
+      anchor = `#ref-${ref}`;
+    } else if (action === "remove-letter") {
+      needIds();
+      await deleteLetter(env.DB, who, ref, app);
+      anchor = `#ref-${ref}`;
+    } else if (action === "mark" || action === "unmark") {
+      if (!Number.isInteger(ref) || ref <= 0) throw new Invalid("Pick a contact.");
+      await markReferee(env.DB, who, ref, action === "mark");
+      anchor = action === "mark" ? `#ref-${ref}` : "";
+    } else if (action === "new-referee") {
+      const id = await addReferee(env.DB, who, {
+        title: String(form.get("title") ?? ""),
+        organization: String(form.get("organization") ?? ""),
+        email: String(form.get("email") ?? ""),
+      });
+      anchor = `#ref-${id}`;
+    } else {
+      throw new Invalid("Unknown action.");
+    }
+    return Astro.redirect(`/admin/hq/referees${q}${anchor}`, 303);
+  } catch (error) {
+    if (!(error instanceof Invalid)) throw error;
+    problem = error.message;
+  }
+}
+
+const people = await referees(env.DB);
+const [programs, contacts] = await Promise.all([choices(env.DB, COLUMN_TYPES, true), choices(env.DB, ["contact"])]);
+const refIds = new Set(people.map((p) => p.id));
+const pending = people.flatMap((p) => p.letters).filter((l) => l.status !== "submitted" && l.status !== "declined").length;
+const dueClass = (day: string | null, status: string) => {
+  if (!day || status === "submitted" || status === "declined") return "";
+  const n = daysBetween(today, day);
+  return n < 0 ? "late" : n <= 14 ? "soon" : "";
+};
+---
+
+<Admin title="HQ · referees" problem={problem}>
+  <HqNav current="referees" filters={filters} bar={false} />
+
+  <p class="help">
+    {people.length === 0 ? "No referees yet. " : `${people.length} ${people.length === 1 ? "referee" : "referees"}, ${pending} ${pending === 1 ? "letter" : "letters"} not submitted yet. `}
+    A letter is due on the program's deadline unless you give it its own date.
+  </p>
+
+  {people.map((p) => (
+    <section class="panel referee" id={`ref-${p.id}`}>
+      <div class="head">
+        <div>
+          <h2><a href={`/admin/hq/items/${p.id}${q}`}>{p.title}</a></h2>
+          <p class="help">{p.organization}{p.organization && p.email && " · "}{p.email && <a href={`mailto:${p.email}`}>{p.email}</a>}</p>
+        </div>
+        <form method="post" data-confirm={`Stop tracking ${p.title} as a referee? Their letters stay until you remove them.`}>
+          <input type="hidden" name="action" value="unmark" />
+          <input type="hidden" name="referee" value={p.id} />
+          <button class="btn" type="submit">Not a referee</button>
+        </form>
+      </div>
+
+      {p.letters.length === 0 && <p class="empty">No programs yet: add one below.</p>}
+      {p.letters.length > 0 && (
+        <div class="scroll">
+          <table>
+            <thead><tr><th>Program</th><th>Letter</th><th>Due</th><th>Requested</th><th>Reminded</th><th>Submitted</th><th /></tr></thead>
+            <tbody>
+              {p.letters.map((l) => {
+                const formId = `letter-${p.id}-${l.app_id}`;
+                return (
+                  <tr>
+                    <td>
+                      <a href={`/admin/hq/items/${l.app_id}${q}`}>{l.app_title}</a>
+                      {l.due_effective && (
+                        <div class={`hq-due ${dueClass(l.due_effective, l.status)}`}>
+                          {formatDay(l.due_effective, true)} · {countdown(today, l.due_effective)}{l.due ? "" : " (program deadline)"}
+                        </div>
+                      )}
+                    </td>
+                    <td>
+                      <select class="field small" name="status" form={formId} aria-label={`Letter for ${l.app_title}`}>
+                        {LETTER_STATUSES.map((s) => <option value={s} selected={s === l.status}>{LETTER_LABELS[s]}</option>)}
+                      </select>
+                    </td>
+                    <td><input class="field small" type="date" name="due" value={l.due ?? ""} form={formId} aria-label="Own due date" /></td>
+                    <td><input class="field small" type="date" name="requested_on" value={l.requested_on ?? ""} form={formId} aria-label="Requested on" /></td>
+                    <td><input class="field small" type="date" name="reminded_on" value={l.reminded_on ?? ""} form={formId} aria-label="Reminded on" /></td>
+                    <td><input class="field small" type="date" name="submitted_on" value={l.submitted_on ?? ""} form={formId} aria-label="Submitted on" /></td>
+                    <td class="actions">
+                      <form method="post" id={formId}>
+                        <input type="hidden" name="action" value="letter" />
+                        <input type="hidden" name="referee" value={p.id} />
+                        <input type="hidden" name="app" value={l.app_id} />
+                        <button class="btn" type="submit">Save</button>
+                      </form>
+                      <div class="hq-quick">
+                        {l.status !== "submitted" && (["requested", "reminded", "submitted"] as const).map((a) => (
+                          <form method="post">
+                            <input type="hidden" name="action" value={a} />
+                            <input type="hidden" name="referee" value={p.id} />
+                            <input type="hidden" name="app" value={l.app_id} />
+                            <button class="btn" type="submit" title={`Record today, ${formatDay(today, true)}`}>{a === "requested" ? "Asked today" : a === "reminded" ? "Reminded today" : "Submitted today"}</button>
+                          </form>
+                        ))}
+                        <form method="post" data-confirm={`Remove the letter for ${l.app_title}?`}>
+                          <input type="hidden" name="action" value="remove-letter" />
+                          <input type="hidden" name="referee" value={p.id} />
+                          <input type="hidden" name="app" value={l.app_id} />
+                          <button class="btn" type="submit">Remove</button>
+                        </form>
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      <form method="post" class="hq-mini add-program">
+        <input type="hidden" name="action" value="add-program" />
+        <input type="hidden" name="referee" value={p.id} />
+        <select class="field" name="app" required aria-label="Program">
+          <option value="">Add a program…</option>
+          {programs.filter((c) => !p.letters.some((l) => l.app_id === c.id)).map((c) => <option value={c.id}>{c.title}</option>)}
+        </select>
+        <button class="btn" type="submit">Add</button>
+      </form>
+    </section>
+  ))}
+
+  <section class="panel add">
+    <h2>Add a referee</h2>
+    <form method="post" class="hq-mini">
+      <input type="hidden" name="action" value="mark" />
+      <select class="field" name="referee" required aria-label="Existing contact">
+        <option value="">An existing contact…</option>
+        {contacts.filter((c) => !refIds.has(c.id)).map((c) => <option value={c.id}>{c.title}{c.organization && ` (${c.organization})`}</option>)}
+      </select>
+      <button class="btn" type="submit">Make referee</button>
+    </form>
+    <p class="help">Or someone new:</p>
+    <form method="post" class="hq-inline">
+      <input type="hidden" name="action" value="new-referee" />
+      <label class="row"><span>Name</span><input class="field" name="title" required maxlength="300" /></label>
+      <label class="row"><span>Where they work</span><input class="field" name="organization" maxlength="300" /></label>
+      <label class="row"><span>Email</span><input class="field" type="email" name="email" maxlength="200" /></label>
+      <div class="btns"><button class="btn solid" type="submit">Add referee</button></div>
+    </form>
+  </section>
+</Admin>
+
+<style>
+  .referee .head {
+    display: flex;
+    justify-content: space-between;
+    gap: 14px;
+    align-items: flex-start;
+  }
+  .referee h2 {
+    margin-bottom: 4px !important;
+  }
+  .referee h2 a {
+    color: var(--ink);
+    text-decoration: none;
+  }
+  .scroll {
+    overflow-x: auto;
+    margin-top: 10px;
+  }
+  .field.small {
+    font-size: 12.5px;
+    padding: 5px 6px;
+    min-width: 120px;
+  }
+  td.actions {
+    display: grid;
+    gap: 6px;
+  }
+  .add-program {
+    margin-top: 14px;
+  }
+</style>

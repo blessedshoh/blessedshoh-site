@@ -5,6 +5,7 @@ import { env } from "cloudflare:workers";
 import HqNav from "../../../components/HqNav.astro";
 import Admin from "../../../layouts/Admin.astro";
 import { dashboard, type DateEntry } from "../../../lib/hq-db.ts";
+import { trackingCounts } from "../../../lib/hq-track.ts";
 import {
   DATE_LABELS,
   SOURCE_LABELS,
@@ -22,7 +23,7 @@ import {
 
 const filters = filtersFrom(Astro.url.searchParams);
 const today = todayIn();
-const data = await dashboard(env.DB, filters, today);
+const [data, tracking] = await Promise.all([dashboard(env.DB, filters, today), trackingCounts(env.DB, filters, today)]);
 const soon = data.upcoming.filter((e) => daysBetween(today, e.day) <= 7 && e.field === "deadline").length;
 const byDay = new Map<string, DateEntry[]>();
 for (const e of data.upcoming) byDay.set(e.day, [...(byDay.get(e.day) ?? []), e]);
@@ -43,6 +44,9 @@ const itemsWith = (extra: Record<string, string>) => `/admin/hq/items${filterQue
     <a class="hq-tile" href="#coming"><div class="n">{soon}</div><span class="k">Deadlines in 7 days</span></a>
     <a class="hq-tile" href="#next"><div class="n">{data.nextActions.length}</div><span class="k">Next actions</span></a>
     <a class="hq-tile" href={itemsWith({ unconfirmed: "1" })}><div class="n">{data.unconfirmed}</div><span class="k">Unconfirmed to check</span></a>
+    <a class="hq-tile" href={`/admin/hq/documents${q}`}><div class:list={["n", { bad: tracking.missingDocs > 0 }]}>{tracking.missingDocs}</div><span class="k">Documents missing{tracking.docPrograms > 0 && ` · ${tracking.docPrograms} programs`}</span></a>
+    <a class="hq-tile" href="/admin/hq/referees"><div class="n">{tracking.letters}</div><span class="k">Letters outstanding</span></a>
+    <a class="hq-tile" href={`/admin/hq/contacts${q}`}><div class:list={["n", { bad: tracking.followUps > 0 }]}>{tracking.followUps}</div><span class="k">Follow-ups due</span></a>
   </div>
 
   {data.overdue.length > 0 && (

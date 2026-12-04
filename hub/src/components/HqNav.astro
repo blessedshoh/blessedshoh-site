@@ -3,22 +3,34 @@
 // every link keeps them; the bar is a plain GET form and works without JavaScript.
 import { SOURCES, SOURCE_LABELS, TYPES, TYPE_LABELS, filterQuery, type Filters } from "../lib/hq.ts";
 
+type HqView = "today" | "dashboard" | "board" | "calendar" | "items" | "documents" | "referees" | "contacts" | "firms" | "import";
+
 interface Props {
-  current: "dashboard" | "board" | "calendar" | "items";
+  current: HqView;
   filters: Filters;
+  /** Pages that don't list items by these filters (Today, Firms, Import) hide the bar. */
+  bar?: boolean;
+  /** Pages fixed to some types (Contacts, Documents) hide the type chips. */
+  types?: boolean;
   /** Extra query values a page keeps when the filters change (e.g. the calendar's month). */
   keep?: Record<string, string>;
   /** A note under the bar, e.g. the board's default types. */
   hint?: string;
 }
 
-const { current, filters, keep = {}, hint } = Astro.props;
+const { current, filters, keep = {}, hint, bar = true, types = true } = Astro.props;
 const q = filterQuery(filters);
 const tabs = [
+  { key: "today", label: "Today", url: "/admin/hq/today" },
   { key: "dashboard", label: "Dashboard", url: "/admin/hq" },
   { key: "board", label: "Board", url: "/admin/hq/board" },
   { key: "calendar", label: "Calendar", url: "/admin/hq/calendar" },
   { key: "items", label: "Items", url: "/admin/hq/items" },
+  { key: "documents", label: "Documents", url: "/admin/hq/documents" },
+  { key: "referees", label: "Referees", url: "/admin/hq/referees" },
+  { key: "contacts", label: "Contacts", url: "/admin/hq/contacts" },
+  { key: "firms", label: "Firms", url: "/admin/hq/firms" },
+  { key: "import", label: "Import", url: "/admin/hq/import" },
 ] as const;
 const here = tabs.find((t) => t.key === current)!.url;
 const active = filters.sources.length + filters.types.length + (filters.q ? 1 : 0) + (filters.unconfirmed ? 1 : 0);
@@ -32,7 +44,7 @@ const active = filters.sources.length + filters.types.length + (filters.q ? 1 : 
     <a class="hq-add" href={`/admin/hq/items/new`}>+ Add item</a>
   </nav>
 
-  <form class="hq-filters" method="get" action={here}>
+  {bar && <form class="hq-filters" method="get" action={here}>
     {Object.entries(keep).map(([k, v]) => <input type="hidden" name={k} value={v} />)}
     <fieldset>
       <legend class="k">Source</legend>
@@ -40,14 +52,14 @@ const active = filters.sources.length + filters.types.length + (filters.q ? 1 : 
         <label class="chip"><input type="checkbox" name="source" value={s} checked={filters.sources.includes(s)} /><span>{SOURCE_LABELS[s]}</span></label>
       ))}
     </fieldset>
-    <details open={filters.types.length > 0}>
+    {types && <details open={filters.types.length > 0}>
       <summary class="k">Type {filters.types.length > 0 ? `(${filters.types.length})` : "(all)"}</summary>
       <fieldset>
         {TYPES.map((t) => (
           <label class="chip"><input type="checkbox" name="type" value={t} checked={filters.types.includes(t)} /><span>{TYPE_LABELS[t]}</span></label>
         ))}
       </fieldset>
-    </details>
+    </details>}
     <div class="hq-search">
       <input class="field" type="search" name="q" value={filters.q} placeholder="Search titles, notes, next steps" maxlength="100" aria-label="Search" />
       <label class="chip"><input type="checkbox" name="unconfirmed" value="1" checked={filters.unconfirmed} /><span>Unconfirmed only</span></label>
@@ -55,13 +67,24 @@ const active = filters.sources.length + filters.types.length + (filters.q ? 1 : 
       {active > 0 && <a class="btn" href={`${here}${Object.keys(keep).length ? `?${new URLSearchParams(keep)}` : ""}`}>Clear</a>}
     </div>
     {hint && <p class="help">{hint}</p>}
-  </form>
+  </form>}
 </div>
 
 <script>
   // Ticking a source applies it at once; the Apply button stays for typed searches.
   for (const box of document.querySelectorAll<HTMLInputElement>(".hq-filters fieldset input[type=checkbox]")) {
     box.addEventListener("change", () => box.form?.requestSubmit());
+  }
+  // HQ forms marked data-auto save as soon as a menu changes; their button is the no-JS fallback.
+  for (const form of document.querySelectorAll<HTMLFormElement>("form[data-auto]")) {
+    for (const button of form.querySelectorAll<HTMLElement>(".fallback")) button.hidden = true;
+    for (const select of form.querySelectorAll<HTMLSelectElement>("select")) select.addEventListener("change", () => form.requestSubmit());
+  }
+  // Forms that remove something ask first.
+  for (const form of document.querySelectorAll<HTMLFormElement>("form[data-confirm]")) {
+    form.addEventListener("submit", (event) => {
+      if (!confirm(form.dataset.confirm ?? "Are you sure?")) event.preventDefault();
+    });
   }
 </script>
 

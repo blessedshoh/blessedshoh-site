@@ -1,0 +1,227 @@
+---
+// HQ contacts: networking. Each contact has a stage and a log; writing to someone sets a
+// follow-up a week later, one follow-up is allowed, then the contact goes quiet.
+import "../../../styles/hq.css";
+import { env } from "cloudflare:workers";
+import HqNav from "../../../components/HqNav.astro";
+import Admin from "../../../layouts/Admin.astro";
+import { contactList, logTouch, setStage, stageCounts, type ContactRow } from "../../../lib/hq-track.ts";
+import {
+  SOURCE_LABELS,
+  STAGES,
+  STAGE_LABELS,
+  countdown,
+  filterQuery,
+  filtersFrom,
+  followUpState,
+  formatDay,
+  stageFromForm,
+  todayIn,
+  touchFromForm,
+  type Source,
+  type Stage,
+} from "../../../lib/hq.ts";
+import { Invalid } from "../../../lib/validate.ts";
+
+const filters = filtersFrom(Astro.url.searchParams);
+const stageParam = Astro.url.searchParams.get("stage");
+const stage = (STAGES as readonly string[]).includes(stageParam ?? "") ? (stageParam as Stage) : undefined;
+const keep = stage ? { stage } : {};
+const here = `/admin/hq/contacts${filterQuery(filters, keep)}`;
+const q = filterQuery(filters);
+const today = todayIn();
+const who = Astro.locals.admin ?? "";
+let problem: string | null = null;
+
+if (Astro.request.method === "POST") {
+  const form = await Astro.request.formData();
+  const id = Number(form.get("id"));
+  try {
+    if (!Number.isInteger(id) || id <= 0) throw new Invalid("That contact could not be found.");
+    const action = String(form.get("action") ?? "");
+    if (action === "stage") await setStage(env.DB, who, id, stageFromForm(form));
+    else if (action === "touch") await logTouch(env.DB, who, id, touchFromForm(form, today));
+    else throw new Invalid("Unknown action.");
+    return Astro.redirect(`${here}#c-${id}`, 303);
+  } catch (error) {
+    if (!(error instanceof Invalid)) throw error;
+    problem = error.message;
+  }
+}
+
+const [rows, counts] = await Promise.all([contactList(env.DB, { stage, f: filters }), stageCounts(env.DB)]);
+const countOf = new Map(counts.map((c) => [c.stage, c.n]));
+const total = counts.reduce((n, c) => n + c.n, 0);
+const due = rows.filter((r) => followUpState(r, today) === "due");
+const quiet = rows.filter((r) => followUpState(r, today) === "quiet");
+const withStage = (s: Stage | null) => `/admin/hq/contacts${filterQuery(filters, s ? { stage: s } : {})}`;
+---
+
+<Admin title="HQ · contacts" problem={problem}>
+  <HqNav current="contacts" filters={filters} keep={keep} types={false} />
+
+  <nav class="hq-pills" aria-label="Stages">
+    <a class:list={["hq-pill", { on: !stage }]} href={withStage(null)}>All<span class="n">{total}</span></a>
+    {STAGES.map((s) => (
+      <a class:list={["hq-pill", { on: stage === s }]} href={withStage(s)}>{STAGE_LABELS[s]}<span class="n">{countOf.get(s) ?? 0}</span></a>
+    ))}
+  </nav>
+
+  {(due.length > 0 || quiet.length > 0) && (
+    <div class="hq-grid2">
+      <section class="panel">
+        <h2>Follow up now · {due.length}</h2>
+        {due.length === 0 && <p class="empty">Nobody is due a follow-up.</p>}
+        <ul class="hq-list">
+          {due.map((r) => (
+            <li>
+              <a class="title" href={`/admin/hq/items/${r.id}${q}`}>{r.title}</a>
+              <span class="side hq-due late">{countdown(today, r.follow_up!)}</span>
+              <span class="sub">
+                {r.organization}{r.email && <> · <a href={`mailto:${r.email}`}>{r.email}</a></>}
+                <form method="post" class="inline-touch">
+                  <input type="hidden" name="id" value={r.id} />
+                  <input type="hidden" name="action" value="touch" />
+                  <input type="hidden" name="direction" value="out" />
+                  <input type="hidden" name="channel" value={r.email ? "email" : "linkedin"} />
+                  <input type="hidden" name="summary" value="Follow-up" />
+                  <button class="btn" type="submit">Followed up today</button>
+                </form>
+              </span>
+            </li>
+          ))}
+        </ul>
+      </section>
+      <section class="panel">
+        <h2>Gone quiet · {quiet.length}</h2>
+        <p class="help">Followed up once with no answer. The rule is one follow-up, then stop.</p>
+        <ul class="hq-list">
+          {quiet.map((r) => (
+            <li>
+              <a class="title" href={`/admin/hq/items/${r.id}${q}`}>{r.title}</a>
+              <form method="post" class="side">
+                <input type="hidden" name="id" value={r.id} />
+                <input type="hidden" name="action" value="stage" />
+                <input type="hidden" name="stage" value="no_reply" />
+                <button class="btn" type="submit">Mark no reply</button>
+              </form>
+              <span class="sub">{r.organization}</span>
+            </li>
+          ))}
+        </ul>
+      </section>
+    </div>
+  )}
+
+  <p class="help count">{rows.length} {rows.length === 1 ? "contact" : "contacts"}</p>
+  {rows.length === 0 ? (
+    <p class="empty">No contacts match.</p>
+  ) : (
+    <div class="scroll">
+      <table>
+        <thead><tr><th>Contact</th><th>Stage</th><th>Connection</th><th>Last touch</th><th>Follow-up</th><th>Log</th></tr></thead>
+        <tbody>
+          {rows.map((r: ContactRow) => {
+            const state = followUpState(r, today);
+            return (
+              <tr id={`c-${r.id}`}>
+                <td>
+                  <a class="title" href={`/admin/hq/items/${r.id}${q}`}>{r.title}</a>
+                  {r.is_referee === 1 && <span class="hq-tag">referee</span>}
+                  <div class="sub">
+                    {r.organization}
+                    {r.email && <> · <a href={`mailto:${r.email}`}>{r.email}</a></>}
+                    {r.linkedin && <> · <a href={r.linkedin} rel="noopener noreferrer" target="_blank">LinkedIn</a></>}
+                    {" "}<span class={`hq-tag src-${r.source}`}>{SOURCE_LABELS[r.source as Source]}</span>
+                  </div>
+                </td>
+                <td>
+                  <form method="post" data-auto class="hq-mini">
+                    <input type="hidden" name="id" value={r.id} />
+                    <input type="hidden" name="action" value="stage" />
+                    <select class="field" name="stage" aria-label={`Stage of ${r.title}`}>
+                      {STAGES.map((s) => <option value={s} selected={s === r.stage}>{STAGE_LABELS[s]}</option>)}
+                    </select>
+                    <button class="btn fallback" type="submit">Set</button>
+                  </form>
+                </td>
+                <td class="soft">{r.connection}</td>
+                <td class="soft nowrap">{r.last_touch ? formatDay(r.last_touch, true) : "—"}</td>
+                <td class="nowrap">
+                  {r.follow_up ? (
+                    <span class:list={["hq-due", { late: state === "due" || state === "quiet", soon: state === "waiting" }]}>
+                      {state === "quiet" ? "gone quiet" : countdown(today, r.follow_up)}
+                    </span>
+                  ) : (
+                    <span class="soft">—</span>
+                  )}
+                  {r.follow_ups_sent > 0 && <div class="help">followed up {r.follow_ups_sent}×</div>}
+                </td>
+                <td>
+                  <div class="hq-quick">
+                    <form method="post">
+                      <input type="hidden" name="id" value={r.id} />
+                      <input type="hidden" name="action" value="touch" />
+                      <input type="hidden" name="direction" value="out" />
+                      <input type="hidden" name="channel" value={r.email ? "email" : "linkedin"} />
+                      <button class="btn" type="submit" title="Log a message you sent today">Wrote</button>
+                    </form>
+                    <form method="post">
+                      <input type="hidden" name="id" value={r.id} />
+                      <input type="hidden" name="action" value="touch" />
+                      <input type="hidden" name="direction" value="in" />
+                      <input type="hidden" name="channel" value={r.email ? "email" : "linkedin"} />
+                      <button class="btn" type="submit" title="Log that they replied today">Replied</button>
+                    </form>
+                  </div>
+                </td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </div>
+  )}
+  <p class="help">To add a note, a call or a different date, open the contact.</p>
+</Admin>
+
+<style>
+  .count {
+    margin-top: 18px;
+  }
+  .scroll {
+    overflow-x: auto;
+  }
+  .title {
+    color: var(--ink);
+    text-decoration: none;
+    font-weight: 500;
+    margin-right: 6px;
+  }
+  .title:hover {
+    text-decoration: underline;
+  }
+  .sub {
+    font-size: 12.5px;
+    color: var(--muted);
+    margin-top: 3px;
+  }
+  .soft {
+    color: var(--soft);
+    font-size: 13px;
+  }
+  .nowrap {
+    white-space: nowrap;
+  }
+  .inline-touch {
+    display: inline;
+    margin-left: 8px;
+  }
+  .inline-touch .btn {
+    font-size: 12px;
+    padding: 3px 8px;
+  }
+  .hq-grid2 {
+    margin-bottom: 8px;
+  }
+</style>

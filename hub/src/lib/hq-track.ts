@@ -405,3 +405,53 @@ export async function firmSuggestions(db: D1Database): Promise<string[]> {
     .all<{ name: string }>();
   return results.map((r) => r.name);
 }
+
+// --- pickers ----------------------------------------------------------------------------------
+
+export interface Choice {
+  id: number;
+  title: string;
+  source: string;
+  organization: string;
+}
+
+/** Items of the given types for a picker; `open` keeps only those still in play. */
+export async function choices(db: D1Database, types: readonly string[], open = false): Promise<Choice[]> {
+  const { results } = await db
+    .prepare(
+      `SELECT id, title, source, organization FROM hq_items WHERE type IN (SELECT value FROM json_each(?))
+       ${open ? `AND status IN (${OPEN})` : "AND status != 'dropped'"} ORDER BY title LIMIT 500`,
+    )
+    .bind(JSON.stringify(types))
+    .all<Choice>();
+  return results;
+}
+
+export async function deleteLetter(db: D1Database, who: string, refereeId: number, appId: number) {
+  const row = await db
+    .prepare("SELECT r.title AS ref, a.title AS app FROM hq_letters l JOIN hq_items r ON r.id = l.referee_id JOIN hq_items a ON a.id = l.app_id WHERE l.referee_id = ? AND l.app_id = ?")
+    .bind(refereeId, appId)
+    .first<{ ref: string; app: string }>();
+  if (!row) return;
+  await db.batch([
+    db.prepare("DELETE FROM hq_letters WHERE referee_id = ? AND app_id = ?").bind(refereeId, appId),
+    logStatement(db, who, "hq", `Removed the letter from "${row.ref}" for "${row.app}"`),
+  ]);
+}
+
+// --- dashboard counts ---------------------------------------------------------------------------
+
+/** The dashboard's phase 2 tiles: follow-ups due, letters outstanding, documents missing. */
+export async function trackingCounts(db: D1Database, f: Filters, today: string) {
+  const [follow, letters] = await db.batch<{ n: number }>([
+    db
+      .prepare(
+        `SELECT COUNT(*) AS n FROM hq_contacts WHERE stage IN ('sent', 'replied') AND follow_up <= ?
+         AND NOT (stage = 'sent' AND follow_ups_sent >= 1)`,
+      )
+      .bind(today),
+    db.prepare("SELECT COUNT(*) AS n FROM hq_letters WHERE status NOT IN ('submitted', 'declined')"),
+  ]);
+  const docs = await missingDocuments(db, f);
+  return { followUps: Number(follow.results[0]?.n ?? 0), letters: Number(letters.results[0]?.n ?? 0), missingDocs: docs.missing, docPrograms: docs.programs };
+}

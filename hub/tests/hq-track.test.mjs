@@ -193,3 +193,12 @@ test("a full re-import keeps checklist cells, letters, networking, touches and f
   assert.equal((await contactState(db, id("contact-jane-doe"))).stage, "replied");
   assert.equal((await contactState(db, id("contact-prof-example"))).is_referee, 1);
 });
+
+import { trackingCounts } from "../src/lib/hq-track.ts";
+
+test("the dashboard counts follow-ups due, letters outstanding and documents missing", async () => {
+  const { db, id } = seeded();
+  await saveLetter(db, "owner", id("contact-prof-example"), id("program-example-msc"), { status: "requested" });
+  assert.deepEqual(await trackingCounts(db, all, "2026-12-09"), { followUps: 1, letters: 1, missingDocs: 1, docPrograms: 1 });
+  assert.equal((await trackingCounts(db, all, "2026-12-08")).followUps, 0);
+});

@@ -140,6 +140,16 @@ export function applyTouch(s: ContactState, t: { day: string; direction: "out" |
   }
 }
 
+/**
+ * Where a contact stands today: "due" (time to write), "quiet" (followed up once and still
+ * nothing: stop and mark no reply), "waiting" (a follow-up date ahead), or null.
+ */
+export function followUpState(c: ContactState, today: string): "due" | "quiet" | "waiting" | null {
+  if ((c.stage !== "sent" && c.stage !== "replied") || !c.follow_up) return null;
+  if (c.follow_up > today) return "waiting";
+  return c.stage === "sent" && c.follow_ups_sent >= 1 ? "quiet" : "due";
+}
+
 /** A stage chosen by hand. Only sent and replied are waiting on the other person. */
 export function stageChange(s: ContactState, stage: Stage): ContactState {
   return { ...s, stage, follow_up: stage === "sent" || stage === "replied" ? s.follow_up : null };

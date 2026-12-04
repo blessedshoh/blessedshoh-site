@@ -1,0 +1,131 @@
+---
+// HQ firms: how many applications each firm allows and how many are used. A firm matches
+// applications by organization name, ignoring case and outer spaces.
+import "../../../styles/hq.css";
+import { env } from "cloudflare:workers";
+import HqNav from "../../../components/HqNav.astro";
+import Admin from "../../../layouts/Admin.astro";
+import { deleteFirm, firmSuggestions, firms, saveFirm } from "../../../lib/hq-track.ts";
+import { SPONSORSHIP, filterQuery, filtersFrom, firmFromForm } from "../../../lib/hq.ts";
+import { Invalid } from "../../../lib/validate.ts";
+
+const filters = filtersFrom(Astro.url.searchParams);
+const who = Astro.locals.admin ?? "";
+let problem: string | null = null;
+let typed: Record<string, string> | null = null;
+
+if (Astro.request.method === "POST") {
+  const form = await Astro.request.formData();
+  try {
+    if (form.get("action") === "delete") await deleteFirm(env.DB, who, String(form.get("name") ?? ""));
+    else await saveFirm(env.DB, who, firmFromForm(form));
+    return Astro.redirect("/admin/hq/firms?done=saved", 303);
+  } catch (error) {
+    if (!(error instanceof Invalid)) throw error;
+    problem = error.message;
+    typed = Object.fromEntries([...form.entries()].map(([k, v]) => [k, String(v)]));
+  }
+}
+
+const list = await firms(env.DB);
+const suggestions = await firmSuggestions(env.DB);
+const editName = Astro.url.searchParams.get("edit") ?? "";
+const editing = list.find((f) => f.name.toLowerCase() === editName.trim().toLowerCase());
+const values = typed ?? {
+  name: editing?.name ?? editName,
+  app_limit: editing?.app_limit?.toString() ?? "",
+  used_outside: editing ? String(editing.used_outside) : "0",
+  sponsorship: editing?.sponsorship ?? "unknown",
+  notes: editing?.notes ?? "",
+};
+const itemsFor = (name: string) => `/admin/hq/items${filterQuery({ ...filters, types: ["application"], q: name })}`;
+const notice = Astro.url.searchParams.get("done") === "saved" ? "Saved." : null;
+---
+
+<Admin title="HQ · firms" problem={problem} notice={notice}>
+  <HqNav current="firms" filters={filters} bar={false} />
+
+  {list.length === 0 ? (
+    <p class="empty">No firm limits yet. Add the firms whose application rules you need to keep track of.</p>
+  ) : (
+    <div class="scroll">
+      <table>
+        <thead><tr><th>Firm</th><th>Used</th><th>Limit</th><th>Left</th><th>Preparing</th><th>Sponsors visa</th><th>Notes</th><th /></tr></thead>
+        <tbody>
+          {list.map((f) => (
+            <tr>
+              <td><a href={itemsFor(f.name)}>{f.name}</a></td>
+              <td class="num">{f.used}{f.used_outside > 0 && <span class="help"> (incl. {f.used_outside} outside HQ)</span>}</td>
+              <td class="num">{f.app_limit ?? "—"}</td>
+              <td class="num">
+                {f.left ?? "—"}{" "}
+                {f.flag === "last" && <span class="hq-flag">last slot</span>}
+                {f.flag === "full" && <span class="hq-flag full">full</span>}
+              </td>
+              <td class="num">{f.open}{f.open > 0 && f.flag === "full" && <span class="hq-flag full">no slot left</span>}</td>
+              <td>{f.sponsorship}</td>
+              <td class="notes">{f.notes}</td>
+              <td class="actions">
+                <a class="btn" href={`/admin/hq/firms?edit=${encodeURIComponent(f.name)}#edit`}>Edit</a>
+                <form method="post" data-confirm={`Remove ${f.name}'s limits? Its applications stay.`}>
+                  <input type="hidden" name="action" value="delete" />
+                  <input type="hidden" name="name" value={f.name} />
+                  <button class="btn" type="submit">Remove</button>
+                </form>
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  )}
+  <p class="help">Used counts applications submitted or further along (rejections included). Preparing counts ideas and drafts that would take a slot.</p>
+
+  <section class="panel add" id="edit">
+    <h2>{editing ? `Edit ${editing.name}` : "Add a firm"}</h2>
+    <form method="post" class="hq-inline">
+      <label class="row"><span>Firm</span><input class="field" name="name" value={values.name} required maxlength="200" placeholder="As written on your applications" /></label>
+      <label class="row"><span>Applications allowed</span><input class="field" name="app_limit" value={values.app_limit} inputmode="numeric" placeholder="blank = no limit" /></label>
+      <label class="row"><span>Used outside HQ</span><input class="field" name="used_outside" value={values.used_outside} inputmode="numeric" /></label>
+      <label class="row"><span>Sponsors visa</span>
+        <select class="field" name="sponsorship">{SPONSORSHIP.map((s) => <option value={s} selected={s === values.sponsorship}>{s}</option>)}</select>
+      </label>
+      <label class="row wide"><span>Notes</span><input class="field" name="notes" value={values.notes} maxlength="2000" placeholder="e.g. one application per cycle across all divisions" /></label>
+      <div class="btns">
+        <button class="btn solid" type="submit">Save</button>
+        {editing && <a class="btn" href="/admin/hq/firms">Cancel</a>}
+      </div>
+    </form>
+    {suggestions.length > 0 && (
+      <>
+        <p class="help">Firms on your applications without limits yet:</p>
+        <div class="hq-pills">
+          {suggestions.map((s) => <a class="hq-pill" href={`/admin/hq/firms?edit=${encodeURIComponent(s)}#edit`}>{s}</a>)}
+        </div>
+      </>
+    )}
+  </section>
+</Admin>
+
+<style>
+  .scroll {
+    overflow-x: auto;
+  }
+  td.num {
+    font-family: var(--mono);
+    white-space: nowrap;
+  }
+  td.notes {
+    color: var(--soft);
+    font-size: 13px;
+    max-width: 320px;
+  }
+  td.actions {
+    display: flex;
+    gap: 6px;
+  }
+  td.actions .btn {
+    font-size: 12px;
+    padding: 5px 9px;
+  }
+</style>

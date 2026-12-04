@@ -24,6 +24,8 @@ import {
   type Source,
 } from "../../../../lib/hq.ts";
 import { Invalid } from "../../../../lib/validate.ts";
+import { contactState, firmFor, logTouch, markReferee, saveContactInfo, setStage, touches, type ContactRow, type Firm, type Touch } from "../../../../lib/hq-track.ts";
+import { CHANNELS, CHANNEL_LABELS, STAGES, STAGE_LABELS, contactInfoFromForm, followUpState, stageFromForm, touchFromForm, type Stage } from "../../../../lib/hq.ts";
 
 const isNew = Astro.params.id === "new";
 const id = isNew ? null : Number(Astro.params.id);
@@ -40,7 +42,8 @@ let values: Values = blank;
 let stored: HqItem | null = null;
 let related: Related[] = [];
 let problem: string | null = null;
-const notice = Astro.url.searchParams.get("done") === "saved" ? "Saved." : Astro.url.searchParams.get("done") === "added" ? "Item added." : null;
+const NOTICES: Record<string, string> = { saved: "Saved.", added: "Item added.", logged: "Saved." };
+const notice = NOTICES[Astro.url.searchParams.get("done") ?? ""] ?? null;
 
 if (!isNew) {
   const found = await getItem(env.DB, id!);
@@ -52,11 +55,28 @@ if (!isNew) {
 
 if (Astro.request.method === "POST") {
   const form = await Astro.request.formData();
-  if (form.get("action") === "delete" && !isNew) {
+  const action = String(form.get("action") ?? "");
+  if (action === "delete" && !isNew) {
     await deleteItem(env.DB, Astro.locals.admin ?? "", id!);
     return Astro.redirect("/admin/hq/items?done=deleted", 303);
   }
-  try {
+  // The networking panel on a contact posts these; they don't touch the edit form below.
+  const CRM: Record<string, (who: string) => Promise<unknown>> = {
+    touch: (who) => logTouch(env.DB, who, id!, touchFromForm(form, todayIn())),
+    stage: (who) => setStage(env.DB, who, id!, stageFromForm(form)),
+    "contact-info": (who) => saveContactInfo(env.DB, who, id!, contactInfoFromForm(form)),
+    "referee-on": (who) => markReferee(env.DB, who, id!, true),
+    "referee-off": (who) => markReferee(env.DB, who, id!, false),
+  };
+  if (!isNew && action in CRM) {
+    try {
+      await CRM[action](Astro.locals.admin ?? "");
+      return Astro.redirect(`/admin/hq/items/${id}${filterQuery(filtersFrom(Astro.url.searchParams), { done: "logged" })}#crm`, 303);
+    } catch (error) {
+      if (!(error instanceof Invalid)) throw error;
+      problem = error.message;
+    }
+  } else try {
     const input = itemFromForm(form);
     const saved = await saveItem(env.DB, Astro.locals.admin ?? "", id, input);
     return Astro.redirect(`/admin/hq/items/${saved}?done=${isNew ? "added" : "saved"}`, 303);
@@ -81,6 +101,15 @@ const today = todayIn();
 const links = linksOf(values);
 const dated = DATE_FIELDS.filter((f) => stored?.[f]);
 const linkLabel = (url: string) => url.replace(/^mailto:/, "").replace(/^https?:\/\/(www\.)?/, "").replace(/\/$/, "");
+
+// Networking for a contact; slot limits for an application.
+let crm: ContactRow | null = null;
+let log: Touch[] = [];
+let firm: Firm | null = null;
+if (stored?.type === "contact") [crm, log] = await Promise.all([contactState(env.DB, stored.id), touches(env.DB, stored.id)]);
+if (stored?.type === "application" && stored.organization) firm = await firmFor(env.DB, stored.organization);
+const followUp = crm ? followUpState(crm, today) : null;
+const QUICK_STAGES: Stage[] = ["chat_booked", "chat_done", "referral", "bounced"];
 ---
 
 <Admin title={isNew ? "Add item" : values.title} notice={notice} problem={problem}>
@@ -96,6 +125,13 @@ const linkLabel = (url: string) => url.replace(/^mailto:/, "").replace(/^https?:
         {stored.unconfirmed === 1 && <span class="hq-tag warn">unconfirmed</span>}
       </div>
       {stored.organization && <p class="org">{stored.organization}</p>}
+      {firm?.flag && (
+        <p class="firm-warn">
+          <span class={`hq-flag ${firm.flag}`}>{firm.flag === "full" ? "no slots left" : "last slot"}</span>{" "}
+          {firm.name} allows {firm.app_limit} {firm.app_limit === 1 ? "application" : "applications"} and {firm.used} {firm.used === 1 ? "is" : "are"} used.{" "}
+          <a href={`/admin/hq/firms?edit=${encodeURIComponent(firm.name)}#edit`}>Firm limits</a>
+        </p>
+      )}
       {stored.next_action && <p class="next"><span class="k">Next</span> {stored.next_action}</p>}
       {dated.length > 0 && (
         <dl class="dates">
@@ -134,6 +170,85 @@ const linkLabel = (url: string) => url.replace(/^mailto:/, "").replace(/^https?:
         {stored.imported_at && <>Imported {stored.imported_at} UTC. </>}
         {stored.edited_at && <>Edited here {stored.edited_at} UTC{stored.source !== "manual" && ", so a re-import leaves it alone unless run with --overwrite"}.</>}
       </p>
+    </section>
+  )}
+
+  {crm && (
+    <section class="panel crm" id="crm">
+      <h2>Networking</h2>
+      <div class="crm-top">
+        <form method="post" data-auto class="hq-mini">
+          <input type="hidden" name="action" value="stage" />
+          <span class="k">Stage</span>
+          <select class="field" name="stage" aria-label="Stage">
+            {STAGES.map((s) => <option value={s} selected={s === crm!.stage}>{STAGE_LABELS[s]}</option>)}
+          </select>
+          <button class="btn fallback" type="submit">Set</button>
+        </form>
+        <span class:list={["hq-due", { late: followUp === "due" || followUp === "quiet", soon: followUp === "waiting" }]}>
+          {followUp === "due" && `Follow-up due ${countdown(today, crm.follow_up!)}`}
+          {followUp === "quiet" && "Followed up once with no answer: time to mark no reply"}
+          {followUp === "waiting" && `Follow up ${countdown(today, crm.follow_up!)} (${formatDay(crm.follow_up!, true)})`}
+        </span>
+        <form method="post">
+          <input type="hidden" name="action" value={crm.is_referee ? "referee-off" : "referee-on"} />
+          <button class="btn" type="submit">{crm.is_referee ? "Referee ✓" : "Make referee"}</button>
+        </form>
+      </div>
+
+      <div class="hq-quick quick-row">
+        {(["out", "in"] as const).map((direction) => (
+          <form method="post">
+            <input type="hidden" name="action" value="touch" />
+            <input type="hidden" name="direction" value={direction} />
+            <input type="hidden" name="channel" value={crm!.email ? "email" : "linkedin"} />
+            <input type="hidden" name="summary" value={direction === "out" ? (crm!.stage === "sent" ? "Follow-up" : "Message") : "Reply"} />
+            <button class="btn" type="submit">{direction === "out" ? (crm!.stage === "sent" ? "Followed up today" : "Wrote today") : "They replied today"}</button>
+          </form>
+        ))}
+        {QUICK_STAGES.filter((s) => s !== crm!.stage).map((s) => (
+          <form method="post">
+            <input type="hidden" name="action" value="stage" />
+            <input type="hidden" name="stage" value={s} />
+            <button class="btn" type="submit">{STAGE_LABELS[s]}</button>
+          </form>
+        ))}
+      </div>
+
+      <form method="post" class="hq-inline log">
+        <input type="hidden" name="action" value="touch" />
+        <label class="row"><span>Day</span><input class="field" type="date" name="day" value={today} /></label>
+        <label class="row"><span>Channel</span>
+          <select class="field" name="channel">{CHANNELS.map((c) => <option value={c}>{CHANNEL_LABELS[c]}</option>)}</select>
+        </label>
+        <label class="row"><span>Direction</span>
+          <select class="field" name="direction"><option value="out">I wrote / called</option><option value="in">They replied</option></select>
+        </label>
+        <label class="row wide"><span>What happened</span><input class="field" name="summary" maxlength="1000" placeholder="e.g. Asked about the desk; offered a call next week" /></label>
+        <div class="btns"><button class="btn solid" type="submit">Log it</button></div>
+      </form>
+
+      {log.length > 0 && (
+        <ul class="hq-list touches">
+          {log.map((t) => (
+            <li>
+              <span>{t.direction === "out" ? "→" : "←"} {CHANNEL_LABELS[t.channel]}{t.summary && `: ${t.summary}`}</span>
+              <span class="side hq-due">{formatDay(t.day, true)}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+
+      <details class="info">
+        <summary class="k">Contact details</summary>
+        <form method="post" class="hq-inline">
+          <input type="hidden" name="action" value="contact-info" />
+          <label class="row"><span>Email</span><input class="field" type="email" name="email" value={crm.email} maxlength="200" /></label>
+          <label class="row"><span>LinkedIn</span><input class="field" name="linkedin" value={crm.linkedin} maxlength="300" placeholder="https://www.linkedin.com/in/…" /></label>
+          <label class="row"><span>Connection</span><input class="field" name="connection" value={crm.connection} maxlength="200" placeholder="alum, cold, mutual…" /></label>
+          <div class="btns"><button class="btn" type="submit">Save details</button></div>
+        </form>
+      </details>
     </section>
   )}
 
@@ -183,6 +298,10 @@ const linkLabel = (url: string) => url.replace(/^mailto:/, "").replace(/^https?:
 </Admin>
 
 <script>
+  for (const form of document.querySelectorAll<HTMLFormElement>("form[data-auto]")) {
+    for (const button of form.querySelectorAll<HTMLElement>(".fallback")) button.hidden = true;
+    for (const select of form.querySelectorAll<HTMLSelectElement>("select")) select.addEventListener("change", () => form.requestSubmit());
+  }
   for (const form of document.querySelectorAll<HTMLFormElement>("form[data-confirm]")) {
     form.addEventListener("submit", (event) => {
       if (!confirm(form.dataset.confirm ?? "Are you sure?")) event.preventDefault();
@@ -243,6 +362,39 @@ const linkLabel = (url: string) => url.replace(/^mailto:/, "").replace(/^https?:
   }
   .edit {
     margin-top: 22px;
+  }
+  .firm-warn {
+    margin: 10px 0 0;
+    font-size: 14px;
+  }
+  .crm {
+    margin-top: 22px;
+  }
+  .crm-top {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px 18px;
+    align-items: center;
+  }
+  .crm-top form:last-child {
+    margin-left: auto;
+  }
+  .quick-row {
+    margin: 14px 0 6px;
+  }
+  .log {
+    margin-top: 14px;
+  }
+  .touches {
+    margin-top: 4px;
+    font-size: 14px;
+  }
+  .info {
+    margin-top: 14px;
+  }
+  .info summary {
+    cursor: pointer;
+    margin-bottom: 10px;
   }
   .three,
   .four {

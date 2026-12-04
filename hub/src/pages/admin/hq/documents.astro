@@ -1,0 +1,143 @@
+---
+// HQ documents: the checklist. Rows are documents, columns are open applications and
+// programs; each cell says whether that program needs the document and how far along it is.
+import "../../../styles/hq.css";
+import { env } from "cloudflare:workers";
+import HqNav from "../../../components/HqNav.astro";
+import Admin from "../../../layouts/Admin.astro";
+import { choices, matrix, saveCell } from "../../../lib/hq-track.ts";
+import {
+  CELL_LABELS,
+  CELL_STATUSES,
+  COLUMN_TYPES,
+  REQUIREMENTS,
+  REQUIREMENT_LABELS,
+  SOURCE_LABELS,
+  cellFromForm,
+  countdown,
+  daysBetween,
+  filterQuery,
+  filtersFrom,
+  formatDay,
+  todayIn,
+  type Source,
+} from "../../../lib/hq.ts";
+import { Invalid } from "../../../lib/validate.ts";
+
+const filters = filtersFrom(Astro.url.searchParams);
+const q = filterQuery(filters);
+let problem: string | null = null;
+
+if (Astro.request.method === "POST") {
+  const form = await Astro.request.formData();
+  const doc = Number(form.get("doc"));
+  const app = Number(form.get("app"));
+  try {
+    if (!Number.isInteger(doc) || doc <= 0) throw new Invalid("Pick a document.");
+    if (!Number.isInteger(app) || app <= 0) throw new Invalid("Pick an application or program.");
+    await saveCell(env.DB, Astro.locals.admin ?? "", doc, app, cellFromForm(form));
+    return Astro.redirect(`/admin/hq/documents${q}#cell-${doc}-${app}`, 303);
+  } catch (error) {
+    if (!(error instanceof Invalid)) throw error;
+    problem = error.message;
+  }
+}
+
+const today = todayIn();
+const m = await matrix(env.DB, filters);
+const [docChoices, appChoices] = await Promise.all([choices(env.DB, ["document"]), choices(env.DB, COLUMN_TYPES, true)]);
+const missing = m.apps.reduce((n, a) => n + a.missing, 0);
+const dueClass = (day: string) => {
+  const n = daysBetween(today, day);
+  return n < 0 ? "late" : n <= 14 ? "soon" : "";
+};
+---
+
+<Admin title="HQ · documents" problem={problem}>
+  <HqNav current="documents" filters={filters} types={false} />
+
+  {m.apps.length === 0 ? (
+    <p class="empty">No open application or program has documents linked yet. Add a cell below to start the checklist.</p>
+  ) : (
+    <>
+      <p class="help">
+        {missing === 0 ? "Every required document is ready. " : `${missing} required ${missing === 1 ? "document is" : "documents are"} not ready yet. `}
+        Dashed cells come from your exports' links and count as required until you save them.
+      </p>
+      <div class="hq-matrix-wrap">
+        <table class="hq-matrix">
+          <thead>
+            <tr>
+              <th class="doc">Document</th>
+              {m.apps.map((a) => (
+                <th class="app">
+                  <a href={`/admin/hq/items/${a.id}${q}`}>{a.title}</a>
+                  <span class="meta">
+                    <span class={`hq-tag src-${a.source}`}>{SOURCE_LABELS[a.source as Source]}</span>
+                    {a.deadline && <span class={`hq-due ${dueClass(a.deadline)}`} title={formatDay(a.deadline)}>{countdown(today, a.deadline)}</span>}
+                  </span>
+                  <span class:list={["count", { bad: a.missing > 0 }]}>{a.missing} of {a.required} required missing</span>
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {m.docs.map((d) => (
+              <tr>
+                <th class="doc" scope="row"><a href={`/admin/hq/items/${d.id}${q}`}>{d.title}</a></th>
+                {m.apps.map((a) => {
+                  const cell = m.cells[`${d.id}:${a.id}`];
+                  if (!cell) return <td class="none">·</td>;
+                  return (
+                    <td id={`cell-${d.id}-${a.id}`} class:list={["cell", `c-${cell.status}`, `r-${cell.requirement}`, { unsaved: !cell.saved }]} title={cell.note || undefined}>
+                      <form method="post" data-auto>
+                        <input type="hidden" name="doc" value={d.id} />
+                        <input type="hidden" name="app" value={a.id} />
+                        <input type="hidden" name="note" value={cell.note} />
+                        <select class="field" name="requirement" aria-label={`Is ${d.title} required for ${a.title}?`}>
+                          {REQUIREMENTS.map((r) => <option value={r} selected={r === cell.requirement}>{REQUIREMENT_LABELS[r]}</option>)}
+                        </select>
+                        <select class="field" name="status" aria-label={`${d.title} for ${a.title}`}>
+                          {CELL_STATUSES.map((s) => <option value={s} selected={s === cell.status}>{CELL_LABELS[s]}</option>)}
+                        </select>
+                        <button class="btn fallback" type="submit">Save</button>
+                      </form>
+                    </td>
+                  );
+                })}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </>
+  )}
+
+  <section class="panel add">
+    <h2>Add a cell</h2>
+    <p class="help">Say that a program needs a document. A program with no documents yet gets its own column.</p>
+    <form method="post" class="hq-inline">
+      <label class="row"><span>Document</span>
+        <select class="field" name="doc" required>
+          <option value="">Choose…</option>
+          {docChoices.map((c) => <option value={c.id}>{c.title} ({SOURCE_LABELS[c.source as Source]})</option>)}
+        </select>
+      </label>
+      <label class="row"><span>For</span>
+        <select class="field" name="app" required>
+          <option value="">Choose…</option>
+          {appChoices.map((c) => <option value={c.id}>{c.title}</option>)}
+        </select>
+      </label>
+      <label class="row"><span>Needed</span>
+        <select class="field" name="requirement">{REQUIREMENTS.map((r) => <option value={r}>{REQUIREMENT_LABELS[r]}</option>)}</select>
+      </label>
+      <label class="row"><span>Status</span>
+        <select class="field" name="status">{CELL_STATUSES.map((s) => <option value={s}>{CELL_LABELS[s]}</option>)}</select>
+      </label>
+      <label class="row wide"><span>Note</span><input class="field" name="note" maxlength="500" placeholder="e.g. program template, max 2 pages" /></label>
+      <div class="btns"><button class="btn solid" type="submit">Add</button></div>
+    </form>
+    <p class="help">Need a document that isn't in HQ yet? <a href="/admin/hq/items/new">Add it as an item</a> with type Document first.</p>
+  </section>
+</Admin>

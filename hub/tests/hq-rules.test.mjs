@@ -123,3 +123,15 @@ test("form checks: cells, letters, touches, firms and contact details", () => {
   assert.throws(() => contactInfoFromForm(form({ email: "not an email" })), /email address/);
   assert.throws(() => contactInfoFromForm(form({ email: "", linkedin: "javascript:alert(1)" })), /https/);
 });
+
+import { followUpState } from "../src/lib/hq.ts";
+
+test("a contact is due a follow-up once, then goes quiet", () => {
+  const today = "2026-12-11";
+  assert.equal(followUpState(state("sent", "2026-12-11", 0), today), "due");
+  assert.equal(followUpState(state("sent", "2026-12-12", 0), today), "waiting");
+  assert.equal(followUpState(state("sent", "2026-12-11", 1), today), "quiet");
+  assert.equal(followUpState(state("replied", "2026-12-10", 3), today), "due");
+  assert.equal(followUpState(state("chat_booked", "2026-12-01", 0), today), null);
+  assert.equal(followUpState(state("sent", null, 0), today), null);
+});
