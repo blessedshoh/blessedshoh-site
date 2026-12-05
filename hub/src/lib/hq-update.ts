@@ -588,7 +588,7 @@ Ask me rather than guess when you don't know an item's id. Never invent dates; w
 
 Leave out any section with nothing in it.
 
-- **source**: "career" for the job search, "masters" for master's applications. Ids are looked up in that source first.
+- **source**: "career" for the job search, "masters" for master's applications. The example says "career" only as an example: use the source this Project is about, and ask me if that isn't clear. Ids are looked up in that source first.
 - **items** are matched on **id**. Reuse an item's existing id. For an existing item give only the fields that changed. A new item needs a new id (lowercase letters, digits and hyphens, like "app-example-bank-analyst") plus type, title and status.
   - Fields: type, title, organization, status, priority, deadline, submitted, decision, event (dates as YYYY-MM-DD), details, next_action, links (a list of https:// addresses), related_ids (ids of linked items; links are only ever added), source_chat.
   - type: ${quoted(TYPES)}

@@ -7,7 +7,7 @@
 import { AuthorizationError, CimdFetchError, authorizationErrorRedirect, type ConsentDescription, type OAuthHelpers } from "@cloudflare/workers-oauth-provider";
 import { createRemoteJWKSet, jwtVerify } from "jose";
 
-import { escapeHtml, isOwner } from "./owner.ts";
+import { escapeHtml, isOwner, trimmed } from "./owner.ts";
 
 export interface AccessEnv {
   OAUTH_PROVIDER: OAuthHelpers;
@@ -52,12 +52,15 @@ const keysFor = (url: string) => {
   return jwks.set;
 };
 
+const SECRETS = ["ACCESS_CLIENT_ID", "ACCESS_CLIENT_SECRET", "ACCESS_AUTHORIZATION_URL", "ACCESS_TOKEN_URL", "ACCESS_JWKS_URL", "HQ_OWNER_EMAIL"] as const;
+
 function configured(env: AccessEnv): boolean {
   return Boolean(env.ACCESS_CLIENT_ID && env.ACCESS_CLIENT_SECRET && env.ACCESS_AUTHORIZATION_URL && env.ACCESS_TOKEN_URL && env.ACCESS_JWKS_URL && env.HQ_OWNER_EMAIL);
 }
 
 export const accessHandler = {
-  async fetch(request: Request, env: AccessEnv): Promise<Response> {
+  async fetch(request: Request, rawEnv: AccessEnv): Promise<Response> {
+    const env = trimmed(rawEnv, SECRETS);
     const url = new URL(request.url);
     const oauth = env.OAUTH_PROVIDER;
     try {

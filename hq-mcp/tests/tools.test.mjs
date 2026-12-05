@@ -4,7 +4,7 @@ import { test } from "node:test";
 
 import { importSql, parseExport } from "../../hub/src/lib/hq.ts";
 import { freshDb } from "../../hub/tests/d1-shim.mjs";
-import { isOwner } from "../src/owner.ts";
+import { isOwner, trimmed } from "../src/owner.ts";
 import { callTool, toolDefs } from "../src/tools.ts";
 
 const item = (id, over = {}) => ({ id, type: "application", title: `Title ${id}`, status: "in_progress", ...over });
@@ -121,6 +121,15 @@ test("only the owner's email gets a token", () => {
   assert.equal(isOwner(undefined, "owner@example.com"), false);
   assert.equal(isOwner("owner@example.com", ""), false);
   assert.equal(isOwner("owner@example.com", undefined), false);
+});
+
+test("secrets pasted with stray spaces or line breaks are trimmed, and other bindings stay reachable", () => {
+  const binding = { get: () => "kv" };
+  const env = trimmed({ ACCESS_CLIENT_SECRET: "  s3cret\r\n", ACCESS_CLIENT_ID: "id", OAUTH_KV: binding }, ["ACCESS_CLIENT_SECRET", "ACCESS_CLIENT_ID", "MISSING"]);
+  assert.equal(env.ACCESS_CLIENT_SECRET, "s3cret");
+  assert.equal(env.ACCESS_CLIENT_ID, "id");
+  assert.equal(env.OAUTH_KV, binding);
+  assert.equal(env.MISSING, undefined);
 });
 
 test("the MCP endpoint lists the tools and answers a call", async () => {

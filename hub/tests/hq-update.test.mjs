@@ -163,4 +163,7 @@ test("the Claude instructions list every type, status and stage", () => {
   for (const v of [...TYPES, ...STATUSES, ...STAGES]) assert.ok(text.includes(v), `missing ${v}`);
   assert.match(text, /hq_update/);
   assert.match(text, /connector/i);
+  // One text serves both Projects: Claude picks the source rather than copying the example's.
+  assert.match(text, /"masters" for master's/);
+  assert.match(text, /use the source this Project is about/);
 });
