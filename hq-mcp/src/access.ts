@@ -135,29 +135,57 @@ export const accessHandler = {
   },
 };
 
-/** Exchanges Access's code for tokens and returns the email in the verified ID token. */
+/** Access's error code and description from a failed token response; never the request. */
+async function accessError(res: Response): Promise<string> {
+  const text = (await res.text().catch(() => "")).slice(0, 400);
+  try {
+    const j = JSON.parse(text) as { error?: string; error_description?: string };
+    return [j.error, j.error_description].filter(Boolean).join(": ").slice(0, 200) || "no error code";
+  } catch {
+    return "no error code";
+  }
+}
+
+/**
+ * Exchanges Access's code for tokens and returns the email in the verified ID token. The client
+ * secret goes in the form first (client_secret_post), then as HTTP Basic (client_secret_basic),
+ * since identity providers differ in which they accept; a refused method doesn't use up the code.
+ */
 async function signedInEmail(env: AccessEnv, code: string, redirectUri: string, data: { verifier: string; nonce: string }): Promise<string | null> {
-  const res = await fetch(env.ACCESS_TOKEN_URL, {
-    method: "POST",
-    headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" },
-    body: new URLSearchParams({
-      grant_type: "authorization_code",
-      code,
-      redirect_uri: redirectUri,
-      client_id: env.ACCESS_CLIENT_ID,
-      client_secret: env.ACCESS_CLIENT_SECRET,
-      code_verifier: data.verifier,
-    }),
-  });
-  if (!res.ok) {
-    console.warn(`HQ connector: Access token exchange failed (${res.status})`);
+  const form = { grant_type: "authorization_code", code, redirect_uri: redirectUri, code_verifier: data.verifier };
+  const attempts: [string, Record<string, string>, Record<string, string>][] = [
+    ["client_secret_post", { ...form, client_id: env.ACCESS_CLIENT_ID, client_secret: env.ACCESS_CLIENT_SECRET }, {}],
+    ["client_secret_basic", form, { Authorization: `Basic ${btoa(`${encodeURIComponent(env.ACCESS_CLIENT_ID)}:${encodeURIComponent(env.ACCESS_CLIENT_SECRET)}`)}` }],
+  ];
+  let body: { id_token?: string } | null = null;
+  for (const [method, fields, auth] of attempts) {
+    const res = await fetch(env.ACCESS_TOKEN_URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json", ...auth },
+      body: new URLSearchParams(fields),
+    });
+    if (res.ok) {
+      body = (await res.json()) as { id_token?: string };
+      break;
+    }
+    console.warn(`HQ connector: Access token exchange with ${method} failed (${res.status}, ${await accessError(res)})`);
+  }
+  if (!body?.id_token) {
+    if (body) console.warn("HQ connector: Access returned no id_token (is the openid scope on the Access app?)");
     return null;
   }
-  const body = (await res.json()) as { id_token?: string };
-  if (!body.id_token) return null;
   // The issuer is the token endpoint's application URL (…/sso/oidc/<client id>).
   const issuer = env.ACCESS_TOKEN_URL.replace(/\/token\/?$/, "");
-  const { payload } = await jwtVerify(body.id_token, keysFor(env.ACCESS_JWKS_URL), { issuer, audience: env.ACCESS_CLIENT_ID });
-  if (payload.nonce !== data.nonce) return null;
-  return typeof payload.email === "string" ? payload.email : null;
+  try {
+    const { payload } = await jwtVerify(body.id_token, keysFor(env.ACCESS_JWKS_URL), { issuer, audience: env.ACCESS_CLIENT_ID });
+    if (payload.nonce !== data.nonce) {
+      console.warn("HQ connector: the ID token's nonce did not match");
+      return null;
+    }
+    if (typeof payload.email !== "string") console.warn("HQ connector: the ID token has no email (is the email scope on the Access app?)");
+    return typeof payload.email === "string" ? payload.email : null;
+  } catch (error) {
+    console.warn(`HQ connector: the ID token did not verify (${(error as Error).name}: ${(error as Error).message.slice(0, 160)})`);
+    return null;
+  }
 }
