@@ -52,7 +52,7 @@ const jsonLd = [
     <section id="projects" class="projects wrap" aria-labelledby="projects-title">
       <div class="section-head">
         <h2 id="projects-title">Projects</h2>
-        <span class="k">{live} live · {projects.length - live} coming</span>
+        <span class="k">{live} live{projects.length > live && ` · ${projects.length - live} coming`}</span>
       </div>
       <ul class="cards">
         {projects.map((p) => (
