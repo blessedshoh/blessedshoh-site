@@ -41,3 +41,7 @@ When the default example in `options/src/data/settings.json` changes, store its 
 ```
 pnpm --dir options default-grid
 ```
+
+## Licence
+
+MIT.
