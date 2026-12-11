@@ -52,6 +52,8 @@ tests whether the result could be luck. That second part is the point of the pro
    it. For example: "beat 71% of random strategies; after your 14 tries the deflated Sharpe
    is 0.3 (p = 0.38); fell from 0.9 to 0.2 out of sample, so this looks like luck."
 8. **Walkthroughs and exercises** that teach each piece as it is built (see Stages).
+   Separately, a **formula guide** on the site teaches visitors the language itself:
+   a tutorial, a full reference, and help inside the lab (see The site).
 9. **Methodology and "where this is wrong" pages**, like the other two labs.
 
 ## Non-goals (later, or never)
@@ -264,6 +266,33 @@ Verdict: looks like luck. Beat 71% of random strategies · deflated Sharpe 0.3
 [ Sensitivity: Sharpe as 20 → 10..40 ]  [ P/L by year ]  [ Carry vs rate moves ]
 ```
 
+- **Formula guide page (`/guide`)**, so a visitor who has never written one can learn:
+  - **How a formula becomes a trade.** The formula is worked out for every maturity every
+    day. A positive value means long and negative means short. The size is scaled to the
+    book, then the hedge is applied. One small worked example is followed through with
+    real numbers.
+  - **A short tutorial that builds up step by step.**
+    - `1` (always long everything) and `-1`
+    - `-delta(yield, 20)`, a trend
+    - `ts_zscore(...)`, mean reversion
+    - `rank(carry + rolldown)`, comparing maturities
+    - adding a hedge
+    - why delay matters
+
+    Each step has a "Try it" button that loads it into the lab.
+  - **A reference** for every field and operator: what it means, its arguments, a
+    one-line example, and the lookback it needs. It is generated from the same list the
+    parser uses, so the guide can never drift from the language.
+  - **Common mistakes:** formulas that are almost always zero, windows longer than the
+    data, and forgetting that a high yield means a low price.
+- **Help inside the lab:**
+  - suggestions as you type, for field and operator names
+  - a short description when you hover over a name in the formula
+  - each example annotated with what it bets on, in one sentence
+  - error messages that point at the character and link to that entry in the guide
+- **"In words" line:** under the formula box, the parsed formula read back in plain
+  English, for example "short each maturity by how much its yield rose over the last 20
+  days". It's produced from the parsed tree, so it always matches what will run.
 - Methodology and limits pages, plus a homepage card in the hub.
 - Shareable URL holding the formula and settings only.
 - Analytics through the existing counted-by-the-site hits, as on the other labs.
@@ -272,6 +301,10 @@ Verdict: looks like luck. Beat 71% of random strategies · deflated Sharpe 0.3
 
 1. **Library core:** the returns matrix, formula parser and evaluator, sizing, hedging,
    backtest loop and metrics.
+   - The language's single source of truth: each field and operator has its name,
+     arguments, lookback, a one-line description and an example. The parser, the site's
+     reference and the autocomplete all read it.
+   - The "in words" renderer from the parsed tree.
    - Walkthrough 01: the data and constant-maturity returns
    - Walkthrough 02: writing the formula parser
    - Walkthrough 03: a backtest and its traps, with a lookahead bug shown on purpose
@@ -280,14 +313,19 @@ Verdict: looks like luck. Beat 71% of random strategies · deflated Sharpe 0.3
    - Walkthrough 04: bootstrap and random strategies
    - Walkthrough 05: deflated Sharpe and parameter sensitivity
    - exercises
-3. **API route, site, pages, homepage card,** then a release tag of `backtestlab` and the
-   API's pin to it.
+3. **API route, site, formula guide and in-lab help, methodology and limits pages,
+   homepage card,** then a release tag of `backtestlab` and the API's pin to it.
 
 ### Testing
 
 - **Parser:** a property test that every formula prints and parses back to the same tree,
   plus an error-message test for each failure kind. Fuzzing must never hang or blow the
   stack.
+- **Guide:**
+  - every tutorial step and every reference example parses and runs
+  - every name the parser accepts has a reference entry, and every entry is a name the
+    parser accepts
+  - the "in words" line for each example matches a hand-written expected sentence
 - **No-lookahead test:** changing any data after day *t* never changes positions up to
   day *t*. This is a property test over random formulas.
 - **Returns:** a known parallel shift and an unchanged curve give hand-derived P/L, and
