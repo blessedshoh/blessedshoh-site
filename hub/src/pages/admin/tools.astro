@@ -3,7 +3,7 @@ import { env } from "cloudflare:workers";
 import builtIn from "../../../../options/src/data/settings.json";
 import bondsBuiltIn from "../../../../bonds/src/data/settings.json";
 import Admin from "../../layouts/Admin.astro";
-import { bondsSettings, optionsSettings, saveBondsSwitches, saveOptionsExample, saveOptionsSwitches } from "../../lib/admin.ts";
+import { backtestSettings, bondsSettings, optionsSettings, saveBacktestBanner, saveBondsSwitches, saveOptionsExample, saveOptionsSwitches } from "../../lib/admin.ts";
 import { BOND_FLAGS, Invalid, MAX_LEGS, OPTION_FLAGS, bannerFromForm, exampleFromForm, flagsFromForm, type ExampleInput } from "../../lib/validate.ts";
 
 const who = Astro.locals.admin ?? "";
@@ -21,6 +21,10 @@ if (Astro.request.method === "POST") {
     if (action === "bonds") {
       await saveBondsSwitches(env.DB, who, flagsFromForm(form, BOND_FLAGS), bannerFromForm(form));
       return Astro.redirect("/admin/tools?done=bonds#bonds", 303);
+    }
+    if (action === "backtest") {
+      await saveBacktestBanner(env.DB, who, bannerFromForm(form));
+      return Astro.redirect("/admin/tools?done=backtest#backtest", 303);
     }
     if (action === "reset") {
       await saveOptionsExample(env.DB, who, env.API_BASE, null);
@@ -43,13 +47,17 @@ const NOTICES: Record<string, string> = {
   example: "Default example priced and stored. Visitors see it at once, even while the API sleeps.",
   reset: "Back to the built-in example.",
   bonds: "Saved. The fixed income lab follows on its next page load.",
+  backtest: "Saved. The backtest lab follows on its next page load.",
 };
 const notice = NOTICES[Astro.url.searchParams.get("done") ?? ""] ?? null;
 
 const settings = await optionsSettings(env.DB);
 const bonds = await bondsSettings(env.DB);
+const backtest = await backtestSettings(env.DB);
 const bondFlags = { ...bondsBuiltIn.flags, ...bonds.flags } as Record<string, boolean>;
-const typedFor = (tool: "options" | "bonds") => (typed && (String(typed.get("action")) === "bonds") === (tool === "bonds") ? typed : null);
+// The form just typed, for the tool whose form it was ("switches", "reset" and "example" are the options tool's).
+const formTool = (action: string) => (action === "bonds" || action === "backtest" ? action : "options");
+const typedFor = (tool: "options" | "bonds" | "backtest") => (typed && formTool(String(typed.get("action"))) === tool ? typed : null);
 const flags = { ...builtIn.flags, ...settings.flags } as Record<string, boolean>;
 const example: ExampleInput = settings.example ?? {
   position: { ...builtIn.default_position, exercise: builtIn.default_position.exercise === "american" ? "american" : "european" } as ExampleInput["position"],
@@ -104,6 +112,17 @@ const money = (x: number) => `${x < 0 ? "−" : ""}$${Math.abs(x).toLocaleString
       <span class="help">A one-line message above the lab. Plain text, up to 200 characters.</span>
     </label>
     <div class="btns"><button class="btn solid" name="action" value="bonds">Save fixed income lab</button></div>
+  </form>
+
+  <form method="post" class="panel" id="backtest">
+    <h2>Backtest lab</h2>
+    <p class="help">A notice for <a href="https://backtest.blessedshoh.dev" target="_blank" rel="noopener">backtest.blessedshoh.dev</a>. The lab has no switches.</p>
+    <label class="row notice">
+      <span>Notice banner</span>
+      <input class="field" name="banner" maxlength="200" value={typedFor("backtest") ? String(typedFor("backtest")!.get("banner") ?? "") : (backtest.banner ?? "")} placeholder="Empty means no banner" />
+      <span class="help">A one-line message above the lab. Plain text, up to 200 characters.</span>
+    </label>
+    <div class="btns"><button class="btn solid" name="action" value="backtest">Save backtest lab</button></div>
   </form>
 
   <form method="post" class="panel" data-pricing>

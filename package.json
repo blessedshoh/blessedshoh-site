@@ -6,6 +6,8 @@
   "scripts": {
     "dev:options": "pnpm --filter options dev",
     "build:options": "pnpm --filter options build",
+    "dev:backtest": "pnpm --filter backtest dev",
+    "build:backtest": "pnpm --filter backtest build",
     "test": "pnpm --filter options test"
   }
 }

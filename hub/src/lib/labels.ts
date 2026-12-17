@@ -1,7 +1,7 @@
 // Plain-English names for the tools and the usage events each one counts. Events are read
 // per tool: "priced" is a priced options position in one and a priced bond in the other.
 
-const TOOL_NAMES: Record<string, string> = { options: "Options tool", bonds: "Fixed income lab" };
+const TOOL_NAMES: Record<string, string> = { options: "Options tool", bonds: "Fixed income lab", backtest: "Backtest lab" };
 
 const SHARED: Record<string, string> = {
   view: "Page views",
@@ -26,6 +26,12 @@ const EVENT_LABELS: Record<string, Record<string, string>> = {
     hedged: "Hedges calculated",
     basics: "Coursework models run",
     factors: "Factor analyses run",
+  },
+  backtest: {
+    run: "Backtests run",
+    example: "Examples loaded",
+    guide_try: "Guide examples tried",
+    attempts_cleared: "Attempt counts cleared",
   },
 };
 

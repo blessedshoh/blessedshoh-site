@@ -105,7 +105,11 @@ export async function optionsSettings(db: D1Database): Promise<OptionsHubSetting
   return { flags: stored?.flags ?? {}, banner: stored?.banner ?? null, example: stored?.example ?? null };
 }
 
-function writeSettings(db: D1Database, value: OptionsHubSettings | BondsHubSettings, tool: "options" | "bonds" = "options") {
+function writeSettings(
+  db: D1Database,
+  value: OptionsHubSettings | BondsHubSettings | BacktestHubSettings,
+  tool: "options" | "bonds" | "backtest" = "options",
+) {
   return db
     .prepare(
       `INSERT INTO tool_settings (tool, json) VALUES (?, ?)
@@ -130,6 +134,20 @@ export async function saveBondsSwitches(db: D1Database, who: string, flags: Reco
     writeSettings(db, { flags, banner }, "bonds"),
     logStatement(db, who, "fixed income lab", `Areas on: ${on.join(", ") || "none"}; notice ${banner ? "shown" : "off"}`),
   ]);
+}
+
+/** The backtest lab reads only a banner (Base.astro); it has no switches. */
+export interface BacktestHubSettings {
+  banner: string | null;
+}
+
+export async function backtestSettings(db: D1Database): Promise<BacktestHubSettings> {
+  const stored = await toolSettings<BacktestHubSettings>(db, "backtest");
+  return { banner: stored?.banner ?? null };
+}
+
+export async function saveBacktestBanner(db: D1Database, who: string, banner: string | null) {
+  await db.batch([writeSettings(db, { banner }, "backtest"), logStatement(db, who, "backtest lab", `notice ${banner ? "shown" : "off"}`)]);
 }
 
 export async function saveOptionsSwitches(db: D1Database, who: string, flags: Record<string, boolean>, banner: string | null) {

@@ -1,0 +1,444 @@
+{
+  "fields": [
+    {
+      "name": "yield",
+      "description": "the yield",
+      "example": "-delta(yield, 20)",
+      "unit": "percent",
+      "lookback": "none"
+    },
+    {
+      "name": "returns",
+      "description": "the return over cash since the previous close",
+      "example": "-ts_mean(returns, 5)",
+      "unit": "percent",
+      "lookback": "1 day"
+    },
+    {
+      "name": "carry",
+      "description": "the carry",
+      "example": "rank(carry)",
+      "unit": "percent",
+      "lookback": "none"
+    },
+    {
+      "name": "rolldown",
+      "description": "the roll-down",
+      "example": "rank(rolldown)",
+      "unit": "percent",
+      "lookback": "none"
+    },
+    {
+      "name": "maturity",
+      "description": "the maturity",
+      "example": "-log(maturity)",
+      "unit": "years",
+      "lookback": "none"
+    },
+    {
+      "name": "y3m",
+      "description": "the 3-month yield",
+      "example": "yield - y3m",
+      "unit": "percent",
+      "lookback": "none"
+    },
+    {
+      "name": "y2",
+      "description": "the 2-year yield",
+      "example": "yield - y2",
+      "unit": "percent",
+      "lookback": "none"
+    },
+    {
+      "name": "y5",
+      "description": "the 5-year yield",
+      "example": "yield - y5",
+      "unit": "percent",
+      "lookback": "none"
+    },
+    {
+      "name": "y10",
+      "description": "the 10-year yield",
+      "example": "y10 - yield",
+      "unit": "percent",
+      "lookback": "none"
+    },
+    {
+      "name": "level",
+      "description": "the level factor",
+      "example": "-level",
+      "unit": "bp",
+      "lookback": "250 days (the factor fit)"
+    },
+    {
+      "name": "slope",
+      "description": "the slope factor",
+      "example": "-slope * maturity",
+      "unit": "bp",
+      "lookback": "250 days (the factor fit)"
+    },
+    {
+      "name": "curvature",
+      "description": "the curvature factor",
+      "example": "-curvature",
+      "unit": "bp",
+      "lookback": "250 days (the factor fit)"
+    }
+  ],
+  "operators": [
+    {
+      "name": "abs",
+      "args": [
+        "series"
+      ],
+      "kind": "elementwise",
+      "description": "Absolute value.",
+      "example": "abs(slope)",
+      "words": "the absolute value of {0}",
+      "singular": ""
+    },
+    {
+      "name": "sign",
+      "args": [
+        "series"
+      ],
+      "kind": "elementwise",
+      "description": "-1, 0 or 1 by the sign.",
+      "example": "sign(carry)",
+      "words": "the sign of {0} (plus one, zero or minus one)",
+      "singular": ""
+    },
+    {
+      "name": "log",
+      "args": [
+        "series"
+      ],
+      "kind": "elementwise",
+      "description": "Natural logarithm.",
+      "example": "log(maturity)",
+      "words": "the natural log of {0}",
+      "singular": ""
+    },
+    {
+      "name": "min",
+      "args": [
+        "series",
+        "series"
+      ],
+      "kind": "elementwise",
+      "description": "The smaller of two values.",
+      "example": "min(carry, rolldown)",
+      "words": "the smaller of {0} and {1}",
+      "singular": ""
+    },
+    {
+      "name": "max",
+      "args": [
+        "series",
+        "series"
+      ],
+      "kind": "elementwise",
+      "description": "The larger of two values.",
+      "example": "max(carry, rolldown)",
+      "words": "the larger of {0} and {1}",
+      "singular": ""
+    },
+    {
+      "name": "if",
+      "args": [
+        "series",
+        "series",
+        "series"
+      ],
+      "kind": "elementwise",
+      "description": "The second value where the condition holds, otherwise the third.",
+      "example": "if(yield > y3m, 1, -1)",
+      "words": "{1} where {0}, otherwise {2}",
+      "singular": ""
+    },
+    {
+      "name": "delay",
+      "args": [
+        "series",
+        "window"
+      ],
+      "kind": "time",
+      "description": "The value some days ago.",
+      "example": "delay(yield, 5)",
+      "words": "{0} as it was {1} days ago",
+      "singular": "{0} as it was 1 day ago"
+    },
+    {
+      "name": "delta",
+      "args": [
+        "series",
+        "window"
+      ],
+      "kind": "time",
+      "description": "Today's value minus the value some days ago.",
+      "example": "delta(yield, 20)",
+      "words": "the change in {0} over the last {1} days",
+      "singular": "the change in {0} over the last day"
+    },
+    {
+      "name": "ts_mean",
+      "args": [
+        "series",
+        "window"
+      ],
+      "kind": "time",
+      "description": "Average over a trailing window.",
+      "example": "ts_mean(returns, 20)",
+      "words": "the {1}-day average of {0}",
+      "singular": ""
+    },
+    {
+      "name": "ts_std",
+      "args": [
+        "series",
+        "window"
+      ],
+      "kind": "time",
+      "description": "Standard deviation over a trailing window.",
+      "example": "ts_std(yield, 60)",
+      "words": "the {1}-day standard deviation of {0}",
+      "singular": ""
+    },
+    {
+      "name": "ts_zscore",
+      "args": [
+        "series",
+        "window"
+      ],
+      "kind": "time",
+      "description": "Today's value in standard deviations from its trailing average.",
+      "example": "ts_zscore(yield, 60)",
+      "words": "{0} measured in standard deviations from its {1}-day average",
+      "singular": ""
+    },
+    {
+      "name": "ts_rank",
+      "args": [
+        "series",
+        "window"
+      ],
+      "kind": "time",
+      "description": "Where today's value sits among the trailing window, from 0 to 1.",
+      "example": "ts_rank(yield, 120)",
+      "words": "where {0} stands within its last {1} days, from 0 to 1",
+      "singular": "where {0} stands within its last day, from 0 to 1"
+    },
+    {
+      "name": "ts_sum",
+      "args": [
+        "series",
+        "window"
+      ],
+      "kind": "time",
+      "description": "Sum over a trailing window.",
+      "example": "ts_sum(returns, 5)",
+      "words": "the {1}-day sum of {0}",
+      "singular": ""
+    },
+    {
+      "name": "rank",
+      "args": [
+        "series"
+      ],
+      "kind": "cross",
+      "description": "Rank across maturities on the same day, from 0 to 1.",
+      "example": "rank(carry)",
+      "words": "the rank of {0} across maturities, from 0 to 1",
+      "singular": ""
+    },
+    {
+      "name": "zscore",
+      "args": [
+        "series"
+      ],
+      "kind": "cross",
+      "description": "Standard deviations from the cross-maturity average.",
+      "example": "zscore(carry)",
+      "words": "{0} measured in standard deviations from the average across maturities",
+      "singular": ""
+    },
+    {
+      "name": "demean",
+      "args": [
+        "series"
+      ],
+      "kind": "cross",
+      "description": "Minus the cross-maturity average.",
+      "example": "demean(yield)",
+      "words": "{0} minus its average across maturities",
+      "singular": ""
+    }
+  ],
+  "examples": [
+    {
+      "id": "trend-10y",
+      "title": "Trend in the 10-year",
+      "formula": "-delta(yield, 60)",
+      "tenors": [
+        "10 Yr"
+      ],
+      "hedge": "none",
+      "bet": "Long the 10-year after its yield has fallen over the last three months, short after it has risen."
+    },
+    {
+      "id": "carry-roll",
+      "title": "Carry and roll-down",
+      "formula": "rank(carry + rolldown)",
+      "tenors": [
+        "2 Yr",
+        "5 Yr",
+        "10 Yr"
+      ],
+      "hedge": "parallel",
+      "bet": "Long the maturities that earn the most from carry and roll-down, short those that earn the least, DV01-neutral."
+    },
+    {
+      "id": "curve-2s10s",
+      "title": "2s10s curve spread",
+      "formula": "if(maturity > 5, 1, -1) * ts_zscore(y10 - y2, 250)",
+      "tenors": [
+        "2 Yr",
+        "10 Yr"
+      ],
+      "hedge": "parallel",
+      "bet": "When the 2s10s spread is wide against its last year, a DV01-neutral flattener betting it narrows; the reverse when it is narrow."
+    },
+    {
+      "id": "butterfly",
+      "title": "Butterfly",
+      "formula": "ts_zscore(curvature, 250) * if(maturity == 5, 2, -1)",
+      "tenors": [
+        "2 Yr",
+        "5 Yr",
+        "10 Yr"
+      ],
+      "hedge": "parallel_slope",
+      "bet": "When curvature is high against its last year, a belly-against-wings butterfly, hedged against level and slope, betting it falls back."
+    }
+  ],
+  "tutorial": [
+    {
+      "id": "long",
+      "formula": "1",
+      "tenors": [
+        "2 Yr",
+        "5 Yr",
+        "10 Yr"
+      ],
+      "hedge": "none",
+      "delay": 1
+    },
+    {
+      "id": "short",
+      "formula": "-1",
+      "tenors": [
+        "2 Yr",
+        "5 Yr",
+        "10 Yr"
+      ],
+      "hedge": "none",
+      "delay": 1
+    },
+    {
+      "id": "trend",
+      "formula": "-delta(yield, 20)",
+      "tenors": [
+        "10 Yr"
+      ],
+      "hedge": "none",
+      "delay": 1
+    },
+    {
+      "id": "revert",
+      "formula": "ts_zscore(yield, 250)",
+      "tenors": [
+        "10 Yr"
+      ],
+      "hedge": "none",
+      "delay": 1
+    },
+    {
+      "id": "compare",
+      "formula": "rank(carry + rolldown)",
+      "tenors": [
+        "2 Yr",
+        "5 Yr",
+        "10 Yr"
+      ],
+      "hedge": "none",
+      "delay": 1
+    },
+    {
+      "id": "hedge",
+      "formula": "rank(carry + rolldown)",
+      "tenors": [
+        "2 Yr",
+        "5 Yr",
+        "10 Yr"
+      ],
+      "hedge": "parallel",
+      "delay": 1
+    },
+    {
+      "id": "delay",
+      "formula": "-delta(yield, 20)",
+      "tenors": [
+        "10 Yr"
+      ],
+      "hedge": "none",
+      "delay": 0
+    }
+  ],
+  "tenors": [
+    "3 Mo",
+    "6 Mo",
+    "1 Yr",
+    "2 Yr",
+    "3 Yr",
+    "5 Yr",
+    "7 Yr",
+    "10 Yr"
+  ],
+  "limits": {
+    "characters": 500,
+    "nodes": 200,
+    "window": 2520,
+    "bootstrap": 1000,
+    "random": 1000
+  },
+  "worked": {
+    "day": "2024-03-01",
+    "formula": "-delta(yield, 20)",
+    "tenors": [
+      "2 Yr",
+      "5 Yr",
+      "10 Yr"
+    ],
+    "hedge": "parallel",
+    "rows": [
+      {
+        "tenor": "2 Yr",
+        "value": -0.33999999999999986,
+        "sized": -3300.970873786404,
+        "held": 625.0000000000736
+      },
+      {
+        "tenor": "5 Yr",
+        "value": -0.3700000000000001,
+        "sized": -3592.233009708736,
+        "held": -4999.999999999995
+      },
+      {
+        "tenor": "10 Yr",
+        "value": -0.32000000000000073,
+        "sized": -3106.796116504859,
+        "held": 4374.999999999929
+      }
+    ]
+  }
+}

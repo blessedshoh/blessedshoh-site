@@ -4,6 +4,7 @@ packages:
   - hub
   - data
   - bonds
+  - backtest
   - hq-mcp
 allowBuilds:
   esbuild: true
