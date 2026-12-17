@@ -83,7 +83,7 @@ test("the verdict labels on the page are the library's", { skip }, () => {
   const verdict = read(new URL("luck/verdict.py", LIB).href);
   for (const label of ["no in-sample edge", "looks like luck", "these tests don't point to luck"]) {
     assert.ok(verdict.includes(`"${label}"`), label);
-    assert.ok(methodology.includes(label.replace("'", "&#39;")) || methodology.includes(label), label);
+    assert.ok(methodology.includes(label), label);
   }
 });
 

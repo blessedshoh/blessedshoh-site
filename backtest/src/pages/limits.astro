@@ -28,7 +28,7 @@ const sections = [
       curve. A real portfolio holds actual issues, which age, and trade a few basis points away from that curve.
     </p>
     <p>
-      The lab treats the position as sold and bought again every day, as if the bond never aged. The
+      The lab does not model the roll: each day's position is a fresh constant-maturity bond, and the
       <strong>roll</strong> into a new issue is <strong>not charged</strong>. A real book rolls its issues now and then,
       at a cost the lab leaves out. The more a strategy holds, the more that missing cost matters.
     </p>

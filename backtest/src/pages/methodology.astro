@@ -51,12 +51,12 @@ const sections = [
     flatters a result.
   </p>
   <p>
-    <strong>Sizing.</strong> Each day the formula's values are scaled so that the book's total absolute DV01 is
-    <code>BOOK_DV01 = 10,000</code> dollars per basis point (<code>backtest.py</code>). A day with no valid values is
-    flat.
-  </p>
-  <p>
-    <strong>Hedging.</strong> The position, in DV01 terms, is projected to remove exposure to chosen factors:
+    <strong>Hedging, then sizing.</strong> Each day the formula's raw values, one per selected maturity, are hedged
+    first: the position, in DV01 terms, is projected to remove exposure to chosen factors. Then the hedged row is
+    <strong>sized</strong>, so that the book's total absolute DV01 is <code>BOOK_DV01 = 10,000</code> dollars per basis
+    point (<code>backtest.py</code>, <code>sizing.py</code>). Scaling last keeps the hedge exact and the gross exactly
+    the book. A day with no valid values is flat. The formula guide's worked example follows the same order. The hedge
+    options are:
   </p>
   <ul>
     <li><strong>Parallel:</strong> the DV01s sum to zero. Needs at least 2 maturities.</li>
@@ -118,7 +118,7 @@ const sections = [
     <code>STEPS = 9</code> values from half to double, spaced as a geometric grid, multiples 2^((k−4)/4) for k = 0 to 8
     (<code>luck/sensitivity.py</code>). A window length is rounded and kept between 1 and 2,520. Each value is run again
     and its <strong>in-sample</strong> Sharpe is plotted. Out-of-sample numbers are never shown across the grid, because
-    that would let you tune on the test years. A high Sharpe at one value and low ones either side is a spike, not a
+    that would let you tune on the test years. A number that is 0 cannot be varied by a multiple, so fewer runs happen then. A high Sharpe at one value and low ones either side is a spike, not a
     plateau.
   </p>
   <p class="where">
