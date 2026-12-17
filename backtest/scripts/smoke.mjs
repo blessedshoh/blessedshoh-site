@@ -4,12 +4,17 @@
 //
 // 1. The live `language` route must equal src/data/language.json once `lastDay` is dropped
 //    (ruling R12; compared as parsed JSON, not text).
-// 2. Every example and tutorial step runs through /backtest/run with empty attempts.
+// 2. The route lists exactly 4 examples and 7 tutorial steps (so an empty list can't pass),
+//    and every one runs through /backtest/run with empty attempts.
 // 3. A bad formula gives a check error with a position.
-// Runs are sequential: the API allows one at a time.
+// Runs are sequential: the API allows one at a time. Each request gives up after 60 s. Each
+// failure prints one FAIL line, and the exit code is 1 if any failed.
 import { readFileSync } from 'node:fs';
 
 const API = (process.env.API ?? 'http://127.0.0.1:8000').replace(/\/$/, '');
+const REQUEST_MS = 60_000;
+const EXAMPLES = 4;
+const TUTORIAL_STEPS = 7;
 const failures = [];
 const fail = (msg) => {
   failures.push(msg);
@@ -32,6 +37,7 @@ async function post(path, body) {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify(body),
+      signal: AbortSignal.timeout(REQUEST_MS),
     });
     if (res.status === 503 && attempt === 0) {
       const wait = Number(res.headers.get('retry-after')) || 5;
@@ -43,7 +49,7 @@ async function post(path, body) {
 }
 
 async function main() {
-  const res = await fetch(`${API}/backtest/language`);
+  const res = await fetch(`${API}/backtest/language`, { signal: AbortSignal.timeout(REQUEST_MS) });
   if (!res.ok) throw new Error(`GET /backtest/language answered ${res.status}`);
   const live = await res.json();
   const { lastDay, ...liveRest } = live;
@@ -53,26 +59,35 @@ async function main() {
   if (deepEqual(liveRest, snapshot)) console.log(`ok    language snapshot matches (live lastDay ${lastDay})`);
   else fail('src/data/language.json differs from the live language route (run: pnpm --filter backtest language)');
 
-  const jobs = [
-    ...live.examples.map((e) => ({ ...e, delay: 1 })),
-    ...live.tutorial,
-  ];
+  const examples = Array.isArray(live.examples) ? live.examples : [];
+  const tutorial = Array.isArray(live.tutorial) ? live.tutorial : [];
+  if (examples.length !== EXAMPLES || tutorial.length !== TUTORIAL_STEPS) {
+    fail(`the language route lists ${examples.length} examples and ${tutorial.length} tutorial steps; expected ${EXAMPLES} and ${TUTORIAL_STEPS}`);
+    return;
+  }
+  const jobs = [...examples.map((e) => ({ ...e, delay: 1 })), ...tutorial];
   for (const j of jobs) {
     const t0 = performance.now();
-    const r = await post('/backtest/run', {
-      formula: j.formula,
-      tenors: j.tenors,
-      hedge: j.hedge,
-      costBp: 0.5,
-      delay: j.delay,
-      split: '2010-01-01',
-      attempts: { count: 0, sharpes: [] },
-    });
+    let r;
+    try {
+      r = await post('/backtest/run', {
+        formula: j.formula,
+        tenors: j.tenors,
+        hedge: j.hedge,
+        costBp: 0.5,
+        delay: j.delay,
+        split: '2010-01-01',
+        attempts: { count: 0, sharpes: [] },
+      });
+    } catch (e) {
+      fail(`${j.id}: ${e?.name === 'TimeoutError' ? `no answer within ${REQUEST_MS / 1000} s` : String(e?.message ?? e)}`);
+      continue;
+    }
     const secs = ((performance.now() - t0) / 1000).toFixed(1);
     const label = r.body?.verdict?.label;
-    console.log(`${r.status === 200 && label ? 'ok  ' : 'FAIL'}  ${j.id.padEnd(12)} ${String(label ?? '-').padEnd(24)} ${secs}s`);
-    if (r.status !== 200) fail(`${j.id}: status ${r.status} ${JSON.stringify(r.body?.error ?? r.body)}`);
-    else if (!label) fail(`${j.id}: response has no verdict.label`);
+    if (r.status !== 200) fail(`${j.id}: status ${r.status} ${JSON.stringify(r.body?.error ?? r.body)} ${secs}s`);
+    else if (!label) fail(`${j.id}: response has no verdict.label ${secs}s`);
+    else console.log(`ok    ${j.id.padEnd(12)} ${String(label).padEnd(24)} ${secs}s`);
   }
 
   const bad = await post('/backtest/check', { formula: 'delta(yield,' });
@@ -89,6 +104,5 @@ try {
 }
 if (failures.length) {
   console.log(`\n${failures.length} failure(s)`);
-  process.exit(1);
-}
-console.log('\nsmoke passed');
+  process.exitCode = 1;
+} else console.log('\nsmoke passed');
