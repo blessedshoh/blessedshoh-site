@@ -1,13 +1,247 @@
 ---
 import Doc from "../layouts/Doc.astro";
+
+const LIB = "https://github.com/blessedshoh/backtestlab";
+const sections = [
+  { id: "data", title: "Data and daily P/L" },
+  { id: "timing", title: "Timing, sizing and hedging" },
+  { id: "costs", title: "Costs" },
+  { id: "luck", title: "The luck tests" },
+  { id: "verdict", title: "The verdict" },
+  { id: "deflated", title: "The deflated Sharpe and your attempts" },
+  { id: "privacy", title: "Privacy" },
+  { id: "reproduce", title: "Reproduce it yourself" },
+];
 ---
 
 <Doc
   title="Methodology"
   kicker="Backtest lab · methodology"
-  description="How the backtest lab computes its results and how it measures luck."
-  lede="This page is being written."
-  sections={[]}
+  description="How the backtest lab computes daily P/L, hedges and sizes a book, and how its luck tests and verdict work, with every constant it uses."
+  lede="Every number in the lab comes from backtestlab, a Python library, through the same API as the other labs. This page says what it computes, in the order the lab does it, and the constants it uses."
+  sections={sections}
 >
-  <p>Coming soon.</p>
+  <h2 id="data">Data and daily P/L</h2>
+  <p>
+    The data is the U.S. Treasury's <strong>Daily Treasury Par Yield Curve</strong>, every business day since 1990. A
+    script in the library downloads the Treasury's yearly files once and stores the result, so the lab never waits on
+    treasury.gov. The lab runs on eight maturities: 3 months, 6 months, 1, 2, 3, 5, 7 and 10 years.
+  </p>
+  <p>
+    Each maturity is a <strong>constant-maturity par bond</strong>: a bond issued on the day at par, with a coupon equal
+    to that day's yield (a bill for six months or less). The lab holds it from one close to the next and
+    <strong>reprices it on the next day's curve</strong>. The curve is bootstrapped with monotone convex interpolation,
+    through bondlab. The day's profit or loss is split into parts:
+  </p>
+  <pre>P/L = carry and roll-down + rate moves − funding − costs</pre>
+  <p class="where">
+    Funding is the cost of cash for the day, charged at the 3-month rate (<code>market.py</code>,
+    <code>funding</code>). The carry and roll-down part is what the bond earns if the curve does not move. The rate part
+    is what the curve's move adds or takes away.
+  </p>
+
+  <h2 id="timing">Timing, sizing and hedging</h2>
+  <p>
+    <strong>Timing.</strong> A formula read on day t gives a target position. With a <strong>delay of 1</strong> (the
+    default) that position is held over r(t+1), where r(d) is the return from the close of day d to the close of day
+    d+1. In the library's words, <code>held[d] = target[d − delay]</code>. So the formula sees day t's close, and its
+    position earns the return that starts one day later. With a <strong>delay of 0</strong> the position earns r(t), the
+    return that starts at the very close the formula was just read on. That is lookahead: it assumes you could trade at
+    a close using the number that close produced. The lab offers delay 0 so you can see how much a lookahead bug
+    flatters a result.
+  </p>
+  <p>
+    <strong>Sizing.</strong> Each day the formula's values are scaled so that the book's total absolute DV01 is
+    <code>BOOK_DV01 = 10,000</code> dollars per basis point (<code>backtest.py</code>). A day with no valid values is
+    flat.
+  </p>
+  <p>
+    <strong>Hedging.</strong> The position, in DV01 terms, is projected to remove exposure to chosen factors:
+  </p>
+  <ul>
+    <li><strong>Parallel:</strong> the DV01s sum to zero. Needs at least 2 maturities.</li>
+    <li>
+      <strong>Parallel and slope:</strong> no exposure to the first two factors of a principal component analysis (PCA)
+      of daily yield changes. Needs at least 3 maturities.
+    </li>
+  </ul>
+  <p>
+    The hedge trades only the maturities you selected. The factors are fitted on a <strong>trailing window</strong> of
+    <code>window = 250</code> days, refitted on the first stored day of each month (<code>factors.py</code>). The fit
+    never sees a later day. Fitting the factors once on the whole history is a classic hidden lookahead: the hedge then
+    knows the curve's future shape. Walkthrough 3 builds that shortcut on purpose and compares the two as "trap 2". Read
+    it <a href={`${LIB}/blob/main/walkthroughs/03_backtest_and_traps.ipynb`}>in the library</a>; the numbers are
+    there, not copied here.
+  </p>
+
+  <h2 id="costs">Costs</h2>
+  <p>
+    A cost is charged only when a position changes. With <code>cost_bp</code> in basis points of yield, a change of
+    <code>h</code> dollars per bp in a maturity's DV01 position costs <code>cost_bp × h</code> dollars, summed over the
+    maturities, on the day of the change (<code>backtest.py</code>). A bond's daily roll is not charged. The limits page
+    says why that matters.
+  </p>
+
+  <h2 id="luck">The luck tests</h2>
+  <p>
+    Every run shows these together, with the out-of-sample split beside them. The statistics use <strong>live
+    days</strong> only: the days from the first day the book holds anything. A formula such as a 2,520-day average holds
+    nothing until its window fills, and those warm-up days are dropped so they do not dilute the result. Daily figures
+    are annualised with <code>TRADING_DAYS = 252</code> (<code>metrics.py</code>), and the Sharpe ratio is the mean
+    daily P/L over its standard deviation, times the square root of 252. A Sharpe is undefined (nan) with fewer than two
+    live days or a constant P/L.
+  </p>
+  <h3>Out of sample</h3>
+  <p>
+    Every metric is reported before the split date (in sample), from it onward (out of sample), and over all days. You
+    choose the split.
+  </p>
+  <h3>Stationary bootstrap</h3>
+  <p>
+    The daily P/L is resampled in blocks of consecutive days, with geometric block lengths, so the resample keeps the
+    P/L's autocorrelation (Politis and Romano, 1994). The mean block length comes from the Politis and White rule, as
+    corrected by Patton, Politis and White. The lab draws <code>MAX_PATHS = 1,000</code> paths for in sample, out of
+    sample and all days, and shows the 5th, 50th and 95th percentiles of Sharpe, annual P/L and maximum drawdown
+    (<code>luck/bootstrap.py</code>). It shows how much of the result one ordering of days could explain.
+  </p>
+  <h3>Random strategies</h3>
+  <p>
+    The strategy's own positions are rolled around in time by a random offset of at least
+    <code>min_offset = 252</code> days, then priced again with the same costs (<code>luck/shifts.py</code>). That keeps
+    how often it trades and how much it holds, and breaks the timing. The lab draws
+    <code>MAX_SHIFTS = 1,000</code> such strategies and reports the share the real strategy beat, in sample and out of
+    sample, side by side.
+  </p>
+  <h3>Parameter sensitivity</h3>
+  <p>
+    The first <code>MAX_NUMBERS = 3</code> numbers in the formula are varied one at a time over
+    <code>STEPS = 9</code> values from half to double, spaced as a geometric grid, multiples 2^((k−4)/4) for k = 0 to 8
+    (<code>luck/sensitivity.py</code>). A window length is rounded and kept between 1 and 2,520. Each value is run again
+    and its <strong>in-sample</strong> Sharpe is plotted. Out-of-sample numbers are never shown across the grid, because
+    that would let you tune on the test years. A high Sharpe at one value and low ones either side is a spike, not a
+    plateau.
+  </p>
+  <p class="where">
+    Every run uses a fixed seed of 0 and is not changeable from the page, so the same settings always give the same
+    numbers (<code>luck/report.py</code>, <code>service.py</code>).
+  </p>
+
+  <h2 id="verdict">The verdict</h2>
+  <p>
+    The verdict applies fixed rules to those numbers and says how unlikely the result is under luck. It does not say
+    whether the result will repeat. It has three labels:
+  </p>
+  <ul>
+    <li><strong>no in-sample edge</strong>: the in-sample Sharpe is not above 0, or is undefined.</li>
+    <li>
+      <strong>looks like luck</strong>: the in-sample Sharpe is above 0, but at least one check fails.
+    </li>
+    <li><strong>these tests don't point to luck</strong>: all three checks pass.</li>
+  </ul>
+  <p>The three checks (<code>luck/verdict.py</code>), each with its constant:</p>
+  <ul>
+    <li>
+      the deflated p-value must not exceed <code>P_VALUE_MAX = 0.10</code>;
+    </li>
+    <li>
+      the strategy must beat at least <code>RANDOM_SHARE_MIN = 0.90</code> of the random strategies out of sample;
+    </li>
+    <li>
+      the out-of-sample Sharpe must be at least <code>OUT_OF_SAMPLE_RATIO_MIN = 1/3</code> of the in-sample Sharpe.
+    </li>
+  </ul>
+  <p>
+    <strong>An undefined number fails its check.</strong> The text then says the number is undefined and that the check
+    fails, without a comparison. A number beside its limit is printed with enough decimals to show which side it is
+    on. These thresholds are this library's own conventions, not the paper's.
+  </p>
+
+  <h2 id="deflated">The deflated Sharpe and your attempts</h2>
+  <p>
+    The deflated Sharpe ratio (Bailey and López de Prado, 2014) asks how good the best of N tries should look by luck
+    alone, and judges your Sharpe against that. It uses the number of tries, the spread of their Sharpes, and the skew
+    and kurtosis of the daily P/L. It is computed on the in-sample P/L, the figure you tune on.
+  </p>
+  <p><strong>What counts as one attempt.</strong> A run with a combination of these that this browser has not run before:</p>
+  <ul>
+    <li>the formula, after the service has put it in its canonical form (so spacing makes no new attempt);</li>
+    <li>the maturities, in maturity order;</li>
+    <li>the hedge;</li>
+    <li>the cost;</li>
+    <li>the delay;</li>
+    <li>the out-of-sample split date.</li>
+  </ul>
+  <p>
+    Running the same combination again does not count. Loading an example does not count until you run it. The 27
+    sensitivity runs do not count, since they are shown in sample only.
+  </p>
+  <p><strong>How the Sharpe is deflated:</strong></p>
+  <ul>
+    <li>
+      With <strong>no earlier tries</strong>, N is 1 and the Sharpe is <strong>not deflated</strong>. The p-value is
+      then taken against a benchmark of 0 and the verdict says so.
+    </li>
+    <li>
+      With earlier tries but <strong>fewer than 2 recorded Sharpes</strong>, the spread across tries is assumed from
+      noise: V = 1/T, with T the number of in-sample days. That is the variance of a daily Sharpe when the true Sharpe
+      is 0. The result says this too.
+    </li>
+    <li>
+      With 2 or more, V is the sample variance of the earlier Sharpes and this run's, divided by 252 to be a daily
+      figure.
+    </li>
+  </ul>
+  <p>
+    The service accepts at most <code>MAX_COUNT = 1,000,000</code> earlier tries, at most
+    <code>MAX_SHARPES = 1,000</code> Sharpes, each within ±<code>MAX_ABS_SHARPE = 100</code> (<code>luck/deflated.py</code>).
+    A Sharpe beyond that is not sent, though its try still counts.
+  </p>
+  <p class="where">
+    The browser keeps up to 1,000 attempts. Past that the oldest is dropped and added to an <code>evicted</code> count,
+    so the count stays right. "Clear my attempts" empties the list, after a warning that the deflated Sharpe will then
+    count fewer tries than you made.
+  </p>
+
+  <h2 id="privacy">Privacy</h2>
+  <ul>
+    <li>No cookies, no identifiers, and no outside tracker.</li>
+    <li>
+      Your attempts are kept in this browser's localStorage, under the key <code>backtest.attempts.v1</code>. It holds
+      each attempt's key and its in-sample Sharpe, and the evicted count.
+    </li>
+    <li>
+      Only a <strong>count</strong> and a <strong>list of in-sample Sharpes</strong> go to the server with a run,
+      together with the formula and settings you are running. The server uses them to compute that run.
+    </li>
+    <li>
+      If localStorage is missing, full or unreadable, the lab counts no earlier tries and says so on the page.
+    </li>
+  </ul>
+  <p>
+    The lab counts a few actions (a run, an example, a shared link, clearing attempts) as totals. Only the action's
+    name is sent, once per page view, so visitors cannot be told apart.
+  </p>
+
+  <h2 id="reproduce">Reproduce it yourself</h2>
+  <p>
+    Every number on this site comes from the library, and the library is open:
+    <a href={LIB}>backtestlab on GitHub</a>. It runs on the same bundled history. The history is topped up here from the
+    bonds lab's cache of the Treasury's data: at start-up and at most every 6 hours, with a continuity check that
+    refuses new days whose yields do not match the stored ones, and refuses a gap over 10 years. Each response says the
+    last day the history covers.
+  </p>
+  <p>The library comes with one notebook and one exercise per idea:</p>
+  <table>
+    <thead><tr><th>Walkthrough</th><th>Exercise</th></tr></thead>
+    <tbody>
+      <tr><td><a href={`${LIB}/blob/main/walkthroughs/01_data_and_returns.ipynb`}>1. Data and returns</a></td><td><code>exercises/returns.py</code></td></tr>
+      <tr><td><a href={`${LIB}/blob/main/walkthroughs/02_formula_parser.ipynb`}>2. The formula parser</a></td><td><code>exercises/parser.py</code></td></tr>
+      <tr><td><a href={`${LIB}/blob/main/walkthroughs/03_backtest_and_traps.ipynb`}>3. A backtest and its traps</a></td><td><code>exercises/backtest.py</code></td></tr>
+      <tr><td><a href={`${LIB}/blob/main/walkthroughs/04_bootstrap_and_random_strategies.ipynb`}>4. Bootstrap and random strategies</a></td><td><code>exercises/bootstrap.py</code></td></tr>
+      <tr><td><a href={`${LIB}/blob/main/walkthroughs/05_deflated_sharpe_and_sensitivity.ipynb`}>5. Deflated Sharpe and sensitivity</a></td><td><code>exercises/deflated.py</code></td></tr>
+    </tbody>
+  </table>
+  <p class="where">
+    Exercises are in <a href={`${LIB}/tree/main/exercises`}>the exercises folder</a>, checked by the library's own tests.
+  </p>
 </Doc>
