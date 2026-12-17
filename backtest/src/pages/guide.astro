@@ -1,13 +1,25 @@
 ---
 import Doc from "../layouts/Doc.astro";
+import { GUIDE_SECTIONS, renderGuide } from "../lib/guide-render.ts";
+
+// Built from the language snapshot (src/data/language.json) and src/data/guide-text.ts.
+// The guide never calls the API: it is the same text on every visit.
+const body = renderGuide();
 ---
 
 <Doc
   title="Formula guide"
   kicker="Backtest lab · guide"
-  description="How to write a trading rule as a formula in the backtest lab."
-  lede="This page is being written."
-  sections={[]}
+  description="How to write a trading rule as a formula in the backtest lab: how a formula becomes a trade, a short tutorial, a reference of every name, and common mistakes."
+  lede="A formula is a rule that gives each maturity a number every day. This page shows how to write one, step by step."
+  sections={GUIDE_SECTIONS}
 >
-  <p>Coming soon.</p>
+  <Fragment set:html={body} />
 </Doc>
+
+<style>
+  :global(a.try) {
+    font: 500 12px/1 var(--mono);
+    color: var(--accent);
+  }
+</style>
