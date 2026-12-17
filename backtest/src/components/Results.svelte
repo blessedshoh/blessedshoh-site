@@ -53,6 +53,17 @@
     ["parts", "Carry vs rate moves"],
   ];
   let tab = $state<Tab>("years");
+
+  // The tab pattern (WAI-ARIA APG): one tab in the Tab order, arrows, Home and End move along.
+  function ontabkey(event: KeyboardEvent) {
+    const at = TABS.findIndex(([id]) => id === tab);
+    const moves: Record<string, number> = { ArrowRight: at + 1, ArrowLeft: at - 1, Home: 0, End: TABS.length - 1 };
+    if (!(event.key in moves)) return;
+    event.preventDefault();
+    const next = (moves[event.key] + TABS.length) % TABS.length;
+    tab = TABS[next][0];
+    document.getElementById(`tab-${tab}`)?.focus();
+  }
 </script>
 
 <section class="results" aria-label="Results">
@@ -127,9 +138,18 @@
     {/if}
   </div>
 
-  <div class="tabs" role="tablist" aria-label="More results">
+  <!-- svelte-ignore a11y_interactive_supports_focus -->
+  <div class="tabs" role="tablist" aria-label="More results" onkeydown={ontabkey}>
     {#each TABS as [id, name] (id)}
-      <button type="button" role="tab" id="tab-{id}" aria-selected={tab === id} aria-controls="panel-{id}" onclick={() => (tab = id)}>{name}</button>
+      <button
+        type="button"
+        role="tab"
+        id="tab-{id}"
+        aria-selected={tab === id}
+        aria-controls="panel-{id}"
+        tabindex={tab === id ? 0 : -1}
+        onclick={() => (tab = id)}>{name}</button
+      >
     {/each}
   </div>
   <div class="panel" role="tabpanel" id="panel-{tab}" aria-labelledby="tab-{tab}">

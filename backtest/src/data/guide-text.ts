@@ -1,6 +1,8 @@
 // The guide's own words. The library holds the steps (formula, maturities, hedge, delay) and
 // the examples; the site holds only the prose about them, keyed by the same ids.
 
+import { HEDGE_MIN_TENORS } from "../lib/state.ts";
+
 export interface StepText {
   title: string;
   /** Short paragraphs, plain text. */
@@ -48,7 +50,7 @@ export const tutorialText: Record<string, StepText> = {
     title: "Adding a hedge",
     text: [
       "The same formula, now with a parallel hedge. The hedge changes the sizes so that a parallel move of all the yields has no first-order effect on the book.",
-      "That usually leaves some maturities long and others short. The book is now a bet on which maturities do better than the others, not on whether yields rise or fall. A hedge needs at least 2 maturities selected.",
+      `That usually leaves some maturities long and others short. The book is now a bet on which maturities do better than the others, not on whether yields rise or fall. A hedge needs at least ${HEDGE_MIN_TENORS.parallel} maturities selected.`,
     ],
   },
   delay: {

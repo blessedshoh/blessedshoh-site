@@ -14,11 +14,13 @@
     formula: string;
     apiBase: string;
     oncheck: (checked: Checked) => void;
+    /** A check the lab made itself (Run checks before it runs), shown here at once. */
+    latest?: Checked | null;
     onrun: () => void;
     actions?: Snippet;
   }
 
-  let { formula = $bindable(), apiBase, oncheck, onrun, actions }: Props = $props();
+  let { formula = $bindable(), apiBase, oncheck, latest = null, onrun, actions }: Props = $props();
 
   const ALL = names();
   let input = $state<HTMLInputElement | null>(null);
@@ -28,6 +30,14 @@
   let active = $state(0);
   let checked = $state.raw<Checked | null>(null);
   let checking = $state(false);
+
+  // Run's own check answers before this box's debounced one; show it without waiting.
+  $effect(() => {
+    if (latest && latest.source === formula && latest !== checked) {
+      checked = latest;
+      checking = false;
+    }
+  });
   let hover = $state<{ x: number; name: string } | null>(null);
 
   const typing = $derived(typingAt(formula, caret));

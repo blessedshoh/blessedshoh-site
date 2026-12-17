@@ -30,6 +30,9 @@ export const COST_STEP = 0.1;
 /** The first stored day of the history. A split must fall after it, so in-sample has days. */
 export const FIRST_DAY = "1990-01-02";
 
+/** Unknown maturities in a link named one by one; the rest are counted in one sentence. */
+export const MAX_NAMED_DROPS = 3;
+
 export interface LabState {
   formula: string;
   tenors: Tenor[];
@@ -86,7 +89,8 @@ export function hedgeAllowed(tenors: readonly string[], hedge: string): { ok: bo
 }
 
 /** The cost as the slider would show it, or null if the slider can't (off-step, out of range). */
-function onSlider(cost: number): number | null {
+/** The cost on the slider's 0.1 grid (float noise removed), or null if the slider can't show it. */
+export function onSlider(cost: number): number | null {
   if (!Number.isFinite(cost) || cost < COST_MIN || cost > COST_MAX) return null;
   const steps = Math.round(cost / COST_STEP);
   if (Math.abs(cost / COST_STEP - steps) > 1e-6) return null;
@@ -189,9 +193,9 @@ export function decode(query: string | null | undefined, options: { lastDay?: st
     const kept = sortTenors(labels);
     if (kept.length > 0) {
       tenors = kept;
-      for (const label of new Set(labels)) {
-        if (label !== "" && !isTenor(label)) dropped.push(`The maturity "${shown(label)}" is not one of the lab's eight; it was dropped.`);
-      }
+      const unknown = [...new Set(labels)].filter((label) => label !== "" && !isTenor(label));
+      for (const label of unknown.slice(0, MAX_NAMED_DROPS)) dropped.push(`The maturity "${shown(label)}" is not one of the lab's eight; it was dropped.`);
+      if (unknown.length > MAX_NAMED_DROPS) dropped.push(`${unknown.length - MAX_NAMED_DROPS} more unknown maturities were dropped.`);
     } else if (labels.every((label) => label === "")) {
       dropped.push("No maturity was selected; the 10-year is selected instead.");
     } else {
@@ -226,6 +230,7 @@ export function decode(query: string | null | undefined, options: { lastDay?: st
   const s = get("s");
   if (s !== null) {
     const last = isIsoDay(options.lastDay) ? options.lastDay : todayUtc();
+    // After the first day, so the in-sample period has at least one day in it.
     if (isIsoDay(s) && s > FIRST_DAY && s <= last) split = s;
     else dropped.push(`The split "${shown(s)}" is not a day inside the data (after ${FIRST_DAY}, up to ${last}); ${DEFAULTS.split} is used instead.`);
   }

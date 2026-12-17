@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { STORAGE_KEY, clear, earlier, keyOf, record, status } from "../src/lib/attempts.ts";
+import { STORAGE_KEY, attempt, clear, earlier, keyOf, record, status } from "../src/lib/attempts.ts";
 
 /** An in-memory Storage, with optional failures. */
 function memory({ failGet = false, failSet = false, initial } = {}) {
@@ -195,4 +195,28 @@ test("status leaves nothing behind", () => {
   record(store, key(1), 0.5);
   status(store);
   assert.deepEqual([...store.items.keys()], [STORAGE_KEY]);
+});
+
+test("float noise in the cost makes no new attempt", () => {
+  const state = { tenors: ["10 Yr"], hedge: "none", delay: 1, split: "2010-01-01" };
+  assert.equal(keyOf("x", { ...state, costBp: 0.1 + 0.2 }), keyOf("x", { ...state, costBp: 0.3 }));
+  assert.notEqual(keyOf("x", { ...state, costBp: 0.3 }), keyOf("x", { ...state, costBp: 0.4 }));
+});
+
+test("attempt reads the earlier tries before the call and records only a result", async () => {
+  const store = memory();
+  record(store, "a", 0.5);
+  let seen;
+  const result = await attempt(store, "b", async (tries) => ((seen = structuredClone(tries)), { sharpe: 1.5 }), (r) => r.sharpe);
+  assert.deepEqual(result, { sharpe: 1.5 });
+  assert.deepEqual(seen, { count: 1, sharpes: [0.5] }, "the call sees only the earlier try");
+  assert.deepEqual(earlier(store, ""), { count: 2, sharpes: [0.5, 1.5] }, "then this one is kept");
+});
+
+test("attempt records nothing when the call answers with no result, throws or is aborted", async () => {
+  const store = memory();
+  assert.equal(await attempt(store, "a", async () => null, () => 1), null);
+  await assert.rejects(attempt(store, "a", async () => { throw new Error("network down"); }, () => 1));
+  await assert.rejects(attempt(store, "a", async () => { throw new DOMException("aborted", "AbortError"); }, () => 1));
+  assert.deepEqual(earlier(store, ""), { count: 0, sharpes: [] });
 });

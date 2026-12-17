@@ -3,6 +3,7 @@
 // guide-text.ts, and every string is escaped here, in one place.
 import { mistakes, tutorialText } from "../data/guide-text.ts";
 import { money, signedMoney, signedNumber } from "./format.ts";
+import { HEDGE_MIN_TENORS } from "./state.ts";
 import { EXAMPLES, FIELDS, LIMITS, OPERATORS, TUTORIAL, WORKED, anchor, lookback, tryLink, type Example, type Field, type Operator, type TutorialStep } from "./language.ts";
 
 /** The sections the page's "On this page" list names. */
@@ -49,7 +50,7 @@ ${body}
 <p class="where">Positions are DV01 in dollars per basis point: how many dollars the position gains or loses for a one basis point fall in that yield. Plus is long, minus is short.</p>
 <ol>
 <li><strong>The formula gives a value for each maturity.</strong> That is the second column. A positive value means long. A negative value means short.</li>
-<li><strong>The hedge is applied to those values.</strong> It changes them so the book has no first-order exposure to what it hedges against. A hedge needs at least 2 maturities selected.</li>
+<li><strong>The hedge is applied to those values.</strong> It changes them so the book has no first-order exposure to what it hedges against. A hedge needs at least ${HEDGE_MIN_TENORS.parallel} maturities selected.</li>
 <li><strong>The result is scaled to the book.</strong> The book has a total size of $10,000 of DV01 per basis point, ignoring signs. The hedged values are scaled so their sizes add up to that. This is the last column, and it is the position the lab holds. Added up with their signs, its sizes come to ${e(signedMoney(sum("held")))}.</li>
 <li><strong>The third column is for comparison.</strong> It is what the same values would give with no hedge, scaled to the same total. The lab does not hold it in this run.</li>
 <li><strong>The held position starts at the next close.</strong> It is set by ${e(day)}'s formula value and held from the next close, a delay of 1 day. It earns what the market does from then on, until the next day's formula replaces it. Each change of position costs the cost you set in the lab.</li>

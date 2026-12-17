@@ -8,11 +8,11 @@
   import Results from "./Results.svelte";
   import Settings from "./Settings.svelte";
   import { checkFormula, runLab } from "../lib/api.ts";
-  import { browserStorage, clear, earlier, keyOf, record, status, type AttemptStore } from "../lib/attempts.ts";
+  import { attempt, browserStorage, clear, earlier, keyOf, status, type AttemptStore } from "../lib/attempts.ts";
   import { createFlight, TIMEOUT_MESSAGE } from "../lib/flight.ts";
   import { EXAMPLES, type Example } from "../lib/language.ts";
   import { readCheck, readRun, type Checked, type RunReport } from "../lib/results.ts";
-  import { decode, encode, fromGuide, hedgeAllowed, sortTenors, type Hedge, type LabState, type Tenor } from "../lib/state.ts";
+  import { DEFAULTS, decode, encode, fromGuide, hedgeAllowed, sortTenors, type Hedge, type LabState, type Tenor } from "../lib/state.ts";
   import { track } from "../lib/track.ts";
 
   interface Props {
@@ -75,10 +75,22 @@
     lab.formula = found.formula;
     lab.tenors = tenors.length > 0 ? tenors : lab.tenors;
     lab.hedge = hedgeAllowed(lab.tenors, found.hedge).ok ? (found.hedge as Hedge) : "none";
+    // The settings the library tests every example with (backtestlab.guide).
+    lab.costBp = DEFAULTS.costBp;
+    lab.delay = DEFAULTS.delay;
+    lab.split = DEFAULTS.split;
     example = found;
     track("example"); // a usage count only: loading an example is no attempt
   }
-  const exampleShown = $derived(example && example.formula === lab.formula ? example : null);
+  // The bet describes the example as loaded: hidden once its formula, maturities or hedge change.
+  const exampleShown = $derived(
+    example &&
+      example.formula === lab.formula &&
+      example.hedge === lab.hedge &&
+      sortTenors(example.tenors).join() === sortTenors(lab.tenors).join()
+      ? example
+      : null,
+  );
 
   // ----- Run -----
   const flight = createFlight();
@@ -106,22 +118,32 @@
       }
       if (canonical !== null) {
         const key = keyOf(canonical, { ...settings, tenors });
-        const body = {
-          formula: settings.formula,
-          tenors,
-          hedge: settings.hedge,
-          costBp: settings.costBp,
-          delay: settings.delay,
-          split: settings.split,
-          attempts: earlier(store, key),
-        };
-        const read = readRun(await runLab<unknown>(apiBase, body, call.signal));
-        if ("problem" in read) problem = read.problem;
-        else {
-          record(store, key, read.run.metrics.inSample.sharpe);
+        const report = await attempt(
+          store,
+          key,
+          async (attempts) => {
+            const body = {
+              formula: settings.formula,
+              tenors,
+              hedge: settings.hedge,
+              costBp: settings.costBp,
+              delay: settings.delay,
+              split: settings.split,
+              attempts,
+            };
+            const read = readRun(await runLab<unknown>(apiBase, body, call.signal));
+            if ("problem" in read) {
+              problem = read.problem;
+              return null;
+            }
+            return read.run;
+          },
+          (done) => done.metrics.inSample.sharpe,
+        );
+        if (report !== null) {
           refreshAttempts();
-          lastDay = read.run.lastDay;
-          shown = { run: read.run, tenors, encoded: encode(settings) };
+          lastDay = report.lastDay;
+          shown = { run: report, tenors, encoded: encode(settings) };
           track("run");
         }
       }
@@ -179,7 +201,7 @@
     </div>
   {/if}
 
-  <FormulaBox bind:formula={lab.formula} {apiBase} {oncheck} onrun={run}>
+  <FormulaBox bind:formula={lab.formula} {apiBase} {oncheck} latest={checked} onrun={run}>
     {#snippet actions()}
       <label class="sr" for="examples">Examples</label>
       <select
@@ -220,8 +242,10 @@
         Your tries in this browser: <span class="num">{tries}</span>.
       {/if}
     </span>
-    {#if storeStatus === "ok" && tries > 0}<button type="button" class="btn" onclick={clearAttempts}>Clear my attempts</button>{/if}
-    <button type="button" class="btn" onclick={share}>Share link</button>
+    <span class="actions">
+      {#if storeStatus === "ok" && tries > 0}<button type="button" class="btn" onclick={clearAttempts}>Clear my attempts</button>{/if}
+      <button type="button" class="btn" onclick={share}>Share link</button>
+    </span>
   </div>
   {#if shareNote}<p class="muted share-note" role="status">{shareNote}</p>{/if}
 
@@ -293,7 +317,10 @@
     padding-top: 12px;
     border-top: 1px solid var(--line);
   }
-  .bar .btn:first-of-type {
+  .actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
     margin-left: auto;
   }
   .muted {

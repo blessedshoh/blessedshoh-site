@@ -37,9 +37,13 @@
   }
 
   // Once a check or run has told the lab its last stored day, a split after it moves back to it.
+  let splitNote = $state("");
   $effect(() => {
     const clamped = clampSplit(lab.split, lastDay);
-    if (clamped !== lab.split) lab.split = clamped;
+    if (clamped !== lab.split) {
+      splitNote = `The out-of-sample start ${lab.split} is after the last stored day, so it is moved back to ${clamped}.`;
+      lab.split = clamped;
+    }
   });
 
   const lastYear = $derived(Number((lastDay ?? new Date().toISOString()).slice(0, 4)));
@@ -106,11 +110,12 @@
 
   <div class="line">
     <label class="k" for="split">Out-of-sample from</label>
-    <select id="split" class="field year" value={lab.split} onchange={(e) => (lab.split = (e.currentTarget as HTMLSelectElement).value)}>
+    <select id="split" class="field year" value={lab.split} onchange={(e) => ((lab.split = (e.currentTarget as HTMLSelectElement).value), (splitNote = ""))}>
       {#if offList}<option value={lab.split}>{lab.split}</option>{/if}
       {#each years as y (y)}<option value="{y}-01-01">{y}</option>{/each}
     </select>
   </div>
+  {#if splitNote}<p class="note" role="status">{splitNote}</p>{/if}
 </div>
 
 <style>

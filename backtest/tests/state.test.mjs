@@ -196,3 +196,12 @@ test("clampSplit moves a split after the last stored day back to it, and nothing
   assert.equal(clampSplit("2027-01-01", undefined), "2027-01-01");
   assert.equal(clampSplit("2027-01-01", "2026-02-30"), "2027-01-01");
 });
+
+test("a link with many unknown maturities names three and counts the rest", () => {
+  const { state, dropped } = decode("t=10 Yr,a,b,c,d,e");
+  assert.deepEqual(state.tenors, ["10 Yr"]);
+  assert.equal(dropped.length, 4);
+  assert.match(dropped[0], /"a"/);
+  assert.match(dropped[2], /"c"/);
+  assert.equal(dropped[3], "2 more unknown maturities were dropped.");
+});

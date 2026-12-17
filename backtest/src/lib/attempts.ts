@@ -8,7 +8,7 @@
 // runs in insertion order (oldest first), at most MAX_RUNS; evicted counts the runs dropped
 // to keep it there. A Sharpe that was nan is stored as null: the try counts, its Sharpe doesn't.
 
-import { sortTenors, type LabState } from "./state.ts";
+import { onSlider, sortTenors, type LabState } from "./state.ts";
 
 export const STORAGE_KEY = "backtest.attempts.v1";
 const PROBE_KEY = "backtest.attempts.probe";
@@ -45,7 +45,9 @@ export function browserStorage(): AttemptStore | null {
  * spacing makes no new attempt), the maturities in maturity order, hedge, cost, delay, split.
  */
 export function keyOf(canonicalFormula: string, state: Pick<LabState, "tenors" | "hedge" | "costBp" | "delay" | "split">): string {
-  return JSON.stringify([canonicalFormula, sortTenors(state.tenors), state.hedge, state.costBp, state.delay, state.split]);
+  // The cost on the slider's grid, so 0.30000000000000004 and 0.3 are one attempt.
+  const cost = onSlider(state.costBp) ?? state.costBp;
+  return JSON.stringify([canonicalFormula, sortTenors(state.tenors), state.hedge, cost, state.delay, state.split]);
 }
 
 function usable(store: unknown): store is AttemptStore {
@@ -160,4 +162,22 @@ export function clear(store: unknown): boolean {
   } catch {
     return false;
   }
+}
+
+/**
+ * Run one attempt and record it (Decision 5): the earlier tries are read **before** the call,
+ * so this attempt is not counted against itself, and the attempt is recorded only once the
+ * call has answered with a result. A call that throws, is aborted or answers with no result
+ * records nothing. Returns the call's result, or null.
+ */
+export async function attempt<T>(
+  store: unknown,
+  key: string,
+  call: (earlierTries: { count: number; sharpes: number[] }) => Promise<T | null>,
+  sharpeOf: (result: T) => number | null,
+): Promise<T | null> {
+  const before = earlier(store, key);
+  const result = await call(before);
+  if (result !== null) record(store, key, sharpeOf(result));
+  return result;
 }
