@@ -6,7 +6,11 @@ import bondsBuiltIn from "../../bonds/src/data/settings.json" with { type: "json
 import { EVENTS as BOND_EVENTS } from "../../bonds/src/lib/track.ts";
 import optionsBuiltIn from "../../options/src/data/settings.json" with { type: "json" };
 import { EVENTS as OPTION_EVENTS } from "../../options/src/lib/track.ts";
+import { toolSettings } from "@blessedshoh/kit/hub-data";
+import { EVENTS as BACKTEST_EVENTS } from "../../backtest/src/lib/track.ts";
+import { backtestSettings, saveBacktestBanner } from "../src/lib/admin.ts";
 import { eventLabel, toolName } from "../src/lib/labels.ts";
+import { freshDb } from "./d1-shim.mjs";
 import { BOND_FLAGS, OPTION_FLAGS, flagsFromForm } from "../src/lib/validate.ts";
 
 test("each tool's switches are exactly the flags that tool reads", () => {
@@ -32,4 +36,18 @@ test("every event either tool counts has a label, read per tool", () => {
   assert.equal(eventLabel("options", "priced"), "Positions priced");
   assert.equal(toolName("bonds"), "Fixed income lab");
   assert.equal(toolName("mystery"), "mystery");
+});
+
+test("the backtest lab's banner is saved where the lab reads it, and the change is logged", async () => {
+  const { db, raw } = freshDb();
+  assert.deepEqual(await backtestSettings(db), { banner: null });
+  await saveBacktestBanner(db, "owner", "Data lags a few days.");
+  assert.deepEqual(await backtestSettings(db), { banner: "Data lags a few days." });
+  // Base.astro reads toolSettings(env.DB, "backtest").banner
+  assert.equal((await toolSettings(db, "backtest")).banner, "Data lags a few days.");
+  await saveBacktestBanner(db, "owner", null);
+  assert.deepEqual(await backtestSettings(db), { banner: null });
+  const log = raw.prepare("SELECT area, summary FROM changes ORDER BY rowid").all();
+  assert.deepEqual(log.map((r) => [r.area, r.summary]), [["backtest lab", "notice shown"], ["backtest lab", "notice off"]]);
+  for (const e of BACKTEST_EVENTS) assert.notEqual(eventLabel("backtest", e), e, `backtest ${e}`);
 });
