@@ -39,7 +39,7 @@ function worked(): string {
   return `
 <p>Here is one day, followed all the way through. The formula is ${code(formula)}, on ${e(tenors.join(", "))}, with a ${e(hedgeWords(hedge))}, on ${e(day)}. The numbers come from the library, not from this page.</p>
 <table>
-<thead><tr><th>Maturity</th><th>Formula value</th><th>Sized position</th><th>Hedged position</th></tr></thead>
+<thead><tr><th>Maturity</th><th>Formula value</th><th>Unhedged position (scaled to the book)</th><th>Held position (hedged, scaled to the book)</th></tr></thead>
 <tbody>
 ${body}
 <tr><td>Sum of sizes, ignoring signs</td><td></td><td>${e(money(abs("sized")))}</td><td>${e(money(abs("held")))}</td></tr>
@@ -48,10 +48,11 @@ ${body}
 </table>
 <p class="where">Positions are DV01 in dollars per basis point: how many dollars the position gains or loses for a one basis point fall in that yield. Plus is long, minus is short.</p>
 <ol>
-<li><strong>The formula gives a value for each maturity.</strong> That is the second column. A positive value means long. A negative value means short. A bigger value, either way, means a bigger position.</li>
-<li><strong>The values are sized to the book.</strong> The book has a total size of $10,000 of DV01 per basis point, ignoring signs. The values are scaled so their sizes add up to that. That is the sized position.</li>
-<li><strong>The hedge is applied.</strong> The hedge changes the sizes so that, in the hedged column, the book has no first-order exposure to what it hedges against. The hedged sizes still total ${e(money(abs("held")))} ignoring signs. Added up with their signs, they come to ${e(signedMoney(sum("held")))}.</li>
-<li><strong>The position is held from the next close.</strong> Both the sized and the hedged position are set by ${e(day)}'s formula value and held from the next close, a delay of 1 day. It earns what the market does from then on, until the next day's formula replaces it. Each change of position costs the cost you set in the lab.</li>
+<li><strong>The formula gives a value for each maturity.</strong> That is the second column. A positive value means long. A negative value means short.</li>
+<li><strong>The hedge is applied to those values.</strong> It changes them so the book has no first-order exposure to what it hedges against. A hedge needs at least 2 maturities selected.</li>
+<li><strong>The result is scaled to the book.</strong> The book has a total size of $10,000 of DV01 per basis point, ignoring signs. The hedged values are scaled so their sizes add up to that. This is the last column, and it is the position the lab holds. Added up with their signs, its sizes come to ${e(signedMoney(sum("held")))}.</li>
+<li><strong>The third column is for comparison.</strong> It is what the same values would give with no hedge, scaled to the same total. The lab does not hold it in this run.</li>
+<li><strong>The held position starts at the next close.</strong> It is set by ${e(day)}'s formula value and held from the next close, a delay of 1 day. It earns what the market does from then on, until the next day's formula replaces it. Each change of position costs the cost you set in the lab.</li>
 </ol>`;
 }
 
@@ -105,7 +106,7 @@ function mistakesHtml(): string {
 export function renderGuide(): string {
   return `
 <h2 id="from-formula-to-trade">How a formula becomes a trade</h2>
-<p>You write one formula. The lab works it out for every maturity you choose, on every day. The result is a position.</p>
+<p>You write one formula. The lab calculates it for every maturity you choose, on every day. The result is a position.</p>
 ${worked()}
 <h2 id="tutorial">A short tutorial</h2>
 <p>Each step builds on the one before. Press Try it to load a step into the lab, run it, and see what changes.</p>

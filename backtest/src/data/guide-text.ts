@@ -13,7 +13,7 @@ export const tutorialText: Record<string, StepText> = {
     title: "Always long",
     text: [
       "The simplest formula is the number 1. It has the same value for every maturity on every day.",
-      "A positive value means long, so this is long every selected maturity, all the time. Each one gets the same share of the book. It is the baseline: what you get from simply holding bonds.",
+      "A positive value means long, so this is long every selected maturity, all the time. Each one gets the same share of the book. It is a baseline: a constant-size long position in each maturity, measured against cash.",
     ],
   },
   short: {
@@ -77,7 +77,7 @@ export const mistakes: Mistake[] = [
       "A formula such as if(delta(yield, 5) > 1, 1, 0) only trades when the yield moves by more than a full percentage point in a week. That is rare, so the position is zero on nearly every day.",
       "Yields are in percent, so 1 means one percentage point, or 100 basis points. A rule that rarely trades has few days of real results, and its Sharpe ratio rests on those few days.",
     ],
-    fix: "Check how often your formula is not zero. Scale it with ts_zscore or rank so that it has a value on most days.",
+    fix: "Look at the turnover, the average |DV01| and the P/L by year in the lab's results. A rule that rarely trades shows little turnover and years with no P/L. Scale the formula with ts_zscore or rank so that it has a value on most days.",
   },
   {
     id: "mistake-window",

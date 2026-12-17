@@ -11,6 +11,7 @@ import { renderGuide } from "../src/lib/guide-render.ts";
 import { anchor, field, lookback, names, operator, tryLink } from "../src/lib/language.ts";
 import { snapshotText, withoutLastDay } from "../scripts/language.mjs";
 import { decode } from "../src/lib/state.ts";
+import { money, signedMoney, signedNumber } from "../src/lib/format.ts";
 
 const html = renderGuide();
 const unescape = (s) => s.replaceAll("&amp;", "&").replaceAll("&lt;", "<").replaceAll("&gt;", ">").replaceAll("&quot;", '"').replaceAll("&#39;", "'");
@@ -78,10 +79,21 @@ test("the worked example shows the library's numbers and says how they are held"
   assert.ok(html.includes(w.day));
   assert.ok(html.includes(w.formula));
   for (const row of w.rows) assert.ok(html.includes(`>${row.tenor}<`), row.tenor);
+  for (const row of w.rows) {
+    const cells = `<td>${row.tenor}</td><td>${signedNumber(row.value, 2)}</td><td>${signedMoney(row.sized)}</td><td>${signedMoney(row.held)}</td>`;
+    assert.ok(html.includes(cells), `${row.tenor}'s row is in the table`);
+  }
+  const abs = (k) => w.rows.reduce((t, r) => t + Math.abs(r[k]), 0);
+  const sum = (k) => w.rows.reduce((t, r) => t + r[k], 0);
+  assert.ok(html.includes(`<td>${money(abs("sized"))}</td><td>${money(abs("held"))}</td>`), "the gross row");
+  assert.ok(html.includes(`<td>${signedMoney(sum("sized"))}</td><td>${signedMoney(sum("held"))}</td>`), "the sum row");
   assert.match(html, /next close/);
-  assert.match(html, /delay (of )?1/);
-  assert.match(html, /sized/i);
-  assert.match(html, /hedged/i);
+  assert.match(html, /delay of 1/);
+  // order: hedge the values, then scale; only the last column is held
+  assert.ok(html.indexOf("The hedge is applied to those values") < html.indexOf("The result is scaled to the book"));
+  assert.match(html, /Held position \(hedged, scaled to the book\)/);
+  assert.match(html, /The lab does not hold it/);
+  assert.doesNotMatch(html, /Both the sized/);
 });
 
 test("the common mistakes are the three named in the brief", () => {
@@ -93,5 +105,5 @@ test("the common mistakes are the three named in the brief", () => {
 });
 
 test("the guide makes no claim that a formula works or is profitable", () => {
-  assert.doesNotMatch(html, /profitable|will make money|guaranteed/i);
+  assert.doesNotMatch(html, /profit|\bworks\b|\bproven\b|guaranteed|makes? money|beats the market/i);
 });
