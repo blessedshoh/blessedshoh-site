@@ -74,7 +74,7 @@ export const mistakes: Mistake[] = [
     id: "mistake-zero",
     title: "A formula that is almost always zero",
     text: [
-      "A formula such as if(delta(yield, 5) > 1, 1, 0) only trades when the yield moves by more than a full percentage point in a week. That is rare, so the position is zero on nearly every day.",
+      "A formula such as if(delta(yield, 5) > 1, 1, 0) only trades when the yield rises by more than a full percentage point in a week. That is rare, so the position is zero on nearly every day.",
       "Yields are in percent, so 1 means one percentage point, or 100 basis points. A rule that rarely trades has few days of real results, and its Sharpe ratio rests on those few days.",
     ],
     fix: "Look at the turnover, the average |DV01| and the P/L by year in the lab's results. A rule that rarely trades shows little turnover and years with no P/L. Scale the formula with ts_zscore or rank so that it has a value on most days.",

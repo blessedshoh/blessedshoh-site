@@ -12,7 +12,7 @@
   import { createFlight, TIMEOUT_MESSAGE } from "../lib/flight.ts";
   import { EXAMPLES, type Example } from "../lib/language.ts";
   import { readCheck, readRun, type Checked, type RunReport } from "../lib/results.ts";
-  import { decode, encode, hedgeAllowed, sortTenors, type Hedge, type LabState, type Tenor } from "../lib/state.ts";
+  import { decode, encode, fromGuide, hedgeAllowed, sortTenors, type Hedge, type LabState, type Tenor } from "../lib/state.ts";
   import { track } from "../lib/track.ts";
 
   interface Props {
@@ -48,7 +48,8 @@
   onMount(() => {
     store = browserStorage();
     refreshAttempts();
-    if (query.trim() !== "") track("link_opened");
+    if (fromGuide(query)) track("guide_try");
+    else if (query.trim() !== "") track("link_opened");
     live = true;
   });
 

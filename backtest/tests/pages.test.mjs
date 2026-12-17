@@ -7,6 +7,7 @@ import { test } from "node:test";
 
 import language from "../src/data/language.json" with { type: "json" };
 import { MAX_ABS_SHARPE, MAX_COUNT, MAX_SHARPES } from "../src/lib/attempts.ts";
+import { EVENTS } from "../src/lib/track.ts";
 
 const read = (path) => readFileSync(new URL(path, import.meta.url), "utf8");
 const LIB = new URL("../../../backtestlab/src/backtestlab/", import.meta.url);
@@ -107,4 +108,11 @@ test("the limits page names each limit the brief lists", () => {
   for (const phrase of ["constant-maturity", "roll", "bid-ask", "20-year", "30-year", "lastDay", "per browser", "bound luck"]) {
     assert.ok(limits.includes(phrase), phrase);
   }
+});
+
+test("the privacy section names every counted action, page views and the request logs", () => {
+  const privacy = methodology.slice(methodology.indexOf('<h2 id="privacy">'), methodology.indexOf('<h2 id="reproduce">'));
+  for (const event of EVENTS) assert.ok(privacy.includes(`<code>${event}</code>`), event);
+  assert.match(privacy, /Page views are counted per page, with the host of the page you came from/);
+  assert.match(privacy, /request logs/);
 });

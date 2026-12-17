@@ -5,7 +5,9 @@
 // The format is stable (the guide's "Try it" links are built with encode):
 //   ?f=<formula>&t=<tenor labels, comma-separated>&h=<hedge>&c=<cost, bp>&d=<delay>&s=<split>
 // for example ?f=-delta%28yield%2C+60%29&t=10+Yr&h=none&c=0.5&d=1&s=2010-01-01
-// Any key may be missing (it takes the default, silently); unknown keys are ignored.
+// Any key may be missing (it takes the default, silently); unknown keys are ignored. The
+// guide's links add from=guide (FROM_GUIDE), which decode ignores like any unknown key: it
+// only tells the lab to count a guide try instead of an opened link.
 
 /** The universe, in maturity order: the only tenor labels the service accepts. */
 export const TENORS = ["3 Mo", "6 Mo", "1 Yr", "2 Yr", "3 Yr", "5 Yr", "7 Yr", "10 Yr"] as const;
@@ -89,6 +91,28 @@ function onSlider(cost: number): number | null {
   const steps = Math.round(cost / COST_STEP);
   if (Math.abs(cost / COST_STEP - steps) > 1e-6) return null;
   return Number((steps * COST_STEP).toFixed(1));
+}
+
+/** The key and value the guide's "Try it" links carry; see fromGuide. */
+export const FROM_GUIDE = "from=guide";
+
+/** Whether a page address's query (without "?") came from a guide "Try it" link. Never throws. */
+export function fromGuide(query: string | null | undefined): boolean {
+  try {
+    return new URLSearchParams(typeof query === "string" ? query : "").get("from") === "guide";
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The split, moved back to `lastDay` if it falls after it. Before the lab knows the last
+ * stored day it accepts a split up to today's date; once a check or run answers with
+ * `lastDay`, a later split would leave the out-of-sample period empty. Unchanged when
+ * `lastDay` is not a real day.
+ */
+export function clampSplit(split: string, lastDay: string | null | undefined): string {
+  return isIsoDay(lastDay) && split > lastDay ? lastDay : split;
 }
 
 /**

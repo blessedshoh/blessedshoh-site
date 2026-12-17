@@ -6,6 +6,8 @@
 export const NETWORK_MESSAGE = "The lab's server is waking up or unreachable. Try again in a few seconds.";
 const UNREADABLE_MESSAGE = "The lab's server sent an answer the lab could not read. Try again in a few seconds.";
 
+import type { Check } from "./results.ts";
+
 export type Fetch = (input: string, init: RequestInit) => Promise<Response>;
 
 /** A failed call: `message` is in words; `status` and `retryAfter` (seconds) when the API answered. */
@@ -27,10 +29,11 @@ export interface FormulaProblem {
   name: string | null;
 }
 
-/** The check route's answer: the canonical formula in words, or the first problem with it. */
-export type CheckResponse =
-  | { formula: string; words: string; numbers: number[]; lastDay: string }
-  | { error: FormulaProblem; lastDay: string };
+/**
+ * The check route's answer: the canonical formula in words, or the first problem with it.
+ * The same type the shape guards in results.ts check (`numbers` holds objects, not numbers).
+ */
+export type CheckResponse = Check;
 
 /** The run route's body (Decision 5 for attempts). */
 export interface RunBody {

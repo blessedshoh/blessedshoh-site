@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { DEFAULTS, decode, defaults, encode, hedgeAllowed } from "../src/lib/state.ts";
+import { DEFAULTS, FROM_GUIDE, clampSplit, decode, defaults, encode, fromGuide, hedgeAllowed } from "../src/lib/state.ts";
 
 const CURVE = ["2 Yr", "5 Yr", "10 Yr"];
 // Decision 7's tutorial steps, at the default cost and split. Hard-coded on purpose.
@@ -171,4 +171,28 @@ test("hedgeAllowed: parallel needs 2 maturities, parallel_slope needs 3", () => 
   assert.match(hedgeAllowed(["2 Yr", "10 Yr"], "parallel_slope").reason, /at least 3/);
   assert.equal(hedgeAllowed(CURVE, "parallel_slope").ok, true);
   assert.equal(hedgeAllowed(CURVE, "sideways").ok, false);
+});
+
+test("from=guide is ignored by decode, named nowhere, and marks a guide link", () => {
+  const plain = encode({ ...DEFAULTS, tenors: ["2 Yr", "10 Yr"], hedge: "parallel" });
+  const guided = decode(`${plain}&${FROM_GUIDE}`, LAST);
+  assert.deepEqual(guided, decode(plain, LAST));
+  assert.deepEqual(guided.dropped, []);
+  assert.equal(fromGuide(`${plain}&from=guide`), true);
+  assert.equal(fromGuide(plain), false);
+  assert.equal(fromGuide("from=elsewhere"), false);
+  assert.equal(fromGuide(""), false);
+  assert.equal(fromGuide(null), false);
+  assert.equal(fromGuide("%E0%A4%A"), false); // a malformed escape never throws
+});
+
+test("clampSplit moves a split after the last stored day back to it, and nothing else", () => {
+  assert.equal(clampSplit("2027-01-01", "2026-12-16"), "2026-12-16");
+  assert.equal(clampSplit("2026-12-17", "2026-12-16"), "2026-12-16");
+  assert.equal(clampSplit("2026-12-16", "2026-12-16"), "2026-12-16");
+  assert.equal(clampSplit("2010-01-01", "2026-12-16"), "2010-01-01");
+  // before the lab knows its last day, or if it is not a real day, the split stays
+  assert.equal(clampSplit("2027-01-01", null), "2027-01-01");
+  assert.equal(clampSplit("2027-01-01", undefined), "2027-01-01");
+  assert.equal(clampSplit("2027-01-01", "2026-02-30"), "2027-01-01");
 });

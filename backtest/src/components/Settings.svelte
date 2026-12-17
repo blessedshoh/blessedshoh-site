@@ -1,7 +1,7 @@
 <script lang="ts">
   // The run's settings: maturities, hedge, cost, delay and the out-of-sample year. A hedge
   // the selection can't support is disabled, and says why in visible text.
-  import { COST_MAX, COST_MIN, COST_STEP, HEDGES, TENORS, hedgeAllowed, sortTenors, type Hedge, type LabState, type Tenor } from "../lib/state.ts";
+  import { COST_MAX, COST_MIN, COST_STEP, HEDGES, TENORS, clampSplit, hedgeAllowed, sortTenors, type Hedge, type LabState, type Tenor } from "../lib/state.ts";
 
   interface Props {
     lab: LabState;
@@ -35,6 +35,12 @@
       lab.hedge = "none";
     } else hedgeNote = "";
   }
+
+  // Once a check or run has told the lab its last stored day, a split after it moves back to it.
+  $effect(() => {
+    const clamped = clampSplit(lab.split, lastDay);
+    if (clamped !== lab.split) lab.split = clamped;
+  });
 
   const lastYear = $derived(Number((lastDay ?? new Date().toISOString()).slice(0, 4)));
   const years = $derived(Array.from({ length: Math.max(0, lastYear - 1991 + 1) }, (_, i) => 1991 + i));

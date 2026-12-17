@@ -3,7 +3,7 @@
   // with the numbers it rests on beside it: the random-strategy share in and out of sample,
   // the deflated Sharpe after the visitor's tries, and the Sharpe on each side of the split.
   import { pValue, percent, ratio } from "../lib/format.ts";
-  import type { Deflated, Num, Random, Verdict } from "../lib/results.ts";
+  import { verdictReasons, type Deflated, type Num, type Random, type Verdict } from "../lib/results.ts";
 
   interface Props {
     verdict: Verdict;
@@ -17,14 +17,16 @@
   let { verdict, random, deflated, sharpeIn, sharpeOut, split }: Props = $props();
 
   const share = (value: Num) => (value === null ? "n/a" : percent(value, 0));
+  // A one-reason verdict's sentence already says its reason; listing it again only repeats it.
+  const reasons = $derived(verdictReasons(verdict));
 </script>
 
 <section class="verdict" aria-labelledby="verdict-label">
   <p class="label"><span class="k">Verdict</span> <strong id="verdict-label">{verdict.label}</strong></p>
   <p class="sentence">{verdict.sentence}</p>
-  {#if verdict.reasons.length > 0}
+  {#if reasons.length > 0}
     <ul class="reasons">
-      {#each verdict.reasons as reason, i (i)}<li>{reason}</li>{/each}
+      {#each reasons as reason, i (i)}<li>{reason}</li>{/each}
     </ul>
   {/if}
   <dl class="facts">

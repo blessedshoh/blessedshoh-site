@@ -217,9 +217,19 @@ const sections = [
       If localStorage is missing, full or unreadable, the lab counts no earlier tries and says so on the page.
     </li>
   </ul>
+  <p>The lab counts six actions as totals. Only the action's name is sent, at most once per page view:</p>
+  <ul>
+    <li><code>run</code>: a run that answered;</li>
+    <li><code>example</code>: an example loaded;</li>
+    <li><code>guide_try</code>: a guide's "Try it" link opened;</li>
+    <li><code>shared</code>: a share link copied;</li>
+    <li><code>link_opened</code>: the lab opened from any other address with settings, such as a shared link or a reload;</li>
+    <li><code>attempts_cleared</code>: your attempts cleared.</li>
+  </ul>
   <p>
-    The lab counts a few actions (a run, an example, a shared link, clearing attempts) as totals. Only the action's
-    name is sent, once per page view, so visitors cannot be told apart.
+    Page views are counted per page, with the host of the page you came from. The address's query is not stored
+    there. The site's owner can read the server's request logs. They keep each request's full address, so a shared
+    link's formula and settings appear there.
   </p>
 
   <h2 id="reproduce">Reproduce it yourself</h2>

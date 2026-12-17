@@ -54,6 +54,7 @@ test("every Try it link decodes back to the step's settings", () => {
   for (const step of steps) {
     const href = tryLink(step);
     assert.ok(href.startsWith("/?"), href);
+    assert.ok(href.endsWith("&from=guide"), `${step.id} is counted as a guide try`);
     assert.ok(html.includes(`href="${href.replaceAll("&", "&amp;")}"`), `the page links ${step.id}`);
     const { state, dropped } = decode(href.slice(2), { lastDay: "2026-12-16" });
     assert.deepEqual(dropped, [], step.id);

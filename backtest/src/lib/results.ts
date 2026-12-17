@@ -77,6 +77,16 @@ export interface Verdict {
   sentence: string;
 }
 
+/**
+ * The reasons to list under the verdict's sentence, as the library wrote them. A verdict with
+ * one reason whose sentence already contains it lists none, so the reason is not shown twice;
+ * otherwise every reason is listed, reworded never.
+ */
+export function verdictReasons(verdict: Verdict): string[] {
+  if (verdict.reasons.length === 1 && verdict.sentence.includes(verdict.reasons[0])) return [];
+  return verdict.reasons;
+}
+
 type Periods<T> = { inSample: T; outOfSample: T; full: T };
 
 /** The run route's answer, as far as the lab reads it. */

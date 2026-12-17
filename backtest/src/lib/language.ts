@@ -2,7 +2,7 @@
 // the API's `language` route (pnpm --filter backtest language); this module only reads it, so
 // the guide, the autocomplete and the hover help can never name something the parser doesn't.
 import snapshot from "../data/language.json" with { type: "json" };
-import { DEFAULTS, encode, type Hedge, type Tenor } from "./state.ts";
+import { DEFAULTS, encode, FROM_GUIDE, type Hedge, type Tenor } from "./state.ts";
 
 export interface Field {
   name: string;
@@ -110,6 +110,7 @@ export function tryLink(step: { formula: string; tenors: readonly string[]; hedg
       costBp: DEFAULTS.costBp,
       delay: step.delay === 0 ? 0 : 1,
       split: DEFAULTS.split,
-    })
+    }) +
+    `&${FROM_GUIDE}`
   );
 }

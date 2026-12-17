@@ -12,6 +12,7 @@ import {
   readCheck,
   readRun,
   splitPoints,
+  verdictReasons,
   yearFraction,
   READ_MESSAGE,
 } from "../src/lib/results.ts";
@@ -240,4 +241,21 @@ test("a finished call clears its timer and is not aborted by the next one", () =
   assert.equal(call.signal.aborted, false);
   flight.cancel();
   assert.equal(c.timers.size, 0);
+});
+
+test("verdictReasons: one reason the sentence already says is not listed again", () => {
+  const reason = "the in-sample Sharpe is -0.12, not above 0";
+  const noEdge = { label: "No in-sample edge", reasons: [reason], sentence: `${reason}, so there is no in-sample edge.` };
+  assert.deepEqual(verdictReasons(noEdge), []);
+  // one reason the sentence does not contain is listed, word for word
+  const luck = {
+    label: "Looks like luck",
+    reasons: ["beat 41% of random strategies out of sample, below the 90% needed"],
+    sentence: "beat 41% of random strategies; p = 0.20; fell from 0.80 to 0.10 out of sample, so this looks like luck.",
+  };
+  assert.deepEqual(verdictReasons(luck), luck.reasons);
+  // two or more reasons are always listed; none is none
+  const two = { ...luck, reasons: [...luck.reasons, "deflated p = 0.20, above the limit 0.05"] };
+  assert.deepEqual(verdictReasons(two), two.reasons);
+  assert.deepEqual(verdictReasons({ ...luck, reasons: [] }), []);
 });
