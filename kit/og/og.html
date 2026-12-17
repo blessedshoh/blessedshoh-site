@@ -1,7 +1,7 @@
 <!doctype html>
 <!--
   Link-preview images (1200 x 630) for the blessedshoh sites, in the sites' own type and
-  colours. One template, three variants picked by the fragment: #hub, #options, #bonds.
+  colours. One template, four variants picked by the fragment: #hub, #options, #bonds, #backtest.
   Rendered to PNG by render.mjs; the PNGs are committed to each site's public/og.png.
 -->
 <html lang="en">
@@ -140,6 +140,32 @@
         return svg(g);
       }
 
+      // Real run from backtest.blessedshoh.dev on 2026-12-17: -delta(yield, 60) on the 10-year,
+      // in sample 1990-2009. Its Sharpe against the in-sample Sharpes of the 1,000 random
+      // strategies, counted in bins of 0.05 from -0.85.
+      const RANDOM = { from: -0.85, width: 0.05, counts: [1, 0, 1, 3, 4, 7, 21, 26, 33, 49, 66, 64, 91, 91, 98, 87, 91, 68, 54, 41, 32, 15, 19, 13, 10, 7, 4, 2, 1, 1] };
+      const RULE = { sharpe: 0.239, beat: 94, outSharpe: 0.076, outBeat: 85 };
+
+      function luckChart() {
+        const L = 10, R = W - 10, T = 30, B = H - 60;
+        const lo = RANDOM.from, hi = lo + RANDOM.width * RANDOM.counts.length;
+        const x = (v) => L + ((v - lo) / (hi - lo)) * (R - L);
+        const top = Math.max(...RANDOM.counts);
+        const y = (n) => B - (n / top) * (B - T);
+        let g = "";
+        RANDOM.counts.forEach((n, i) => {
+          const v = lo + i * RANDOM.width;
+          const beaten = v + RANDOM.width <= RULE.sharpe;
+          g += `<rect x="${x(v) + 1}" y="${y(n)}" width="${x(v + RANDOM.width) - x(v) - 2}" height="${B - y(n)}" fill="${beaten ? "var(--s2)" : "var(--line)"}" opacity="${beaten ? 0.55 : 1}"/>`;
+        });
+        g += `<line x1="${L}" x2="${R}" y1="${B}" y2="${B}" stroke="var(--muted)"/>`;
+        for (const v of [-0.5, 0, 0.5]) g += `<text x="${x(v)}" y="${B + 22}" text-anchor="middle">${v === 0 ? "0" : v.toFixed(1)}</text>`;
+        g += `<line x1="${x(RULE.sharpe)}" x2="${x(RULE.sharpe)}" y1="${T - 18}" y2="${B}" stroke="var(--accent)" stroke-width="3"/>`;
+        g += `<text x="${x(RULE.sharpe) + 10}" y="${T - 4}" style="fill:var(--accent)">your rule: beat ${RULE.beat}%</text>`;
+        g += `<text x="${L}" y="${B + 50}">Sharpe of 1,000 random strategies, in sample</text>`;
+        return svg(g);
+      }
+
       // The hub: a small stack of the live tools, drawn as cards.
       function hubMark() {
         const card = (top, kick, title, host, live) => `
@@ -150,7 +176,7 @@
             <text x="18" y="62" style="font:500 25px Newsreader, serif; fill:var(--ink)">${title}</text>
             <text x="18" y="84" style="font-size:12px">${host}</text>
           </g>`;
-        return `<svg width="300" height="330" viewBox="0 0 300 330">${card(0, "DERIVATIVES", "Options risk tool", "options.blessedshoh.dev", true)}${card(116, "FIXED INCOME", "Fixed income lab", "bonds.blessedshoh.dev", true)}${card(232, "RESEARCH", "Notes and write-ups", "coming soon", false)}</svg>`;
+        return `<svg width="300" height="330" viewBox="0 0 300 330">${card(0, "DERIVATIVES", "Options risk tool", "options.blessedshoh.dev", true)}${card(116, "FIXED INCOME", "Fixed income lab", "bonds.blessedshoh.dev", true)}${card(232, "RATES", "Backtest lab", "backtest.blessedshoh.dev", true)}</svg>`;
       }
 
       const VARIANTS = {
@@ -159,7 +185,7 @@
           kicker: "Portfolio · research · tools",
           title: "Quant work, built from first principles.",
           body: "Options and fixed income tools, priced in Python and tested against industry libraries.",
-          tags: "<b>●</b> 2 live tools &nbsp;·&nbsp; every number explained",
+          tags: "<b>●</b> 3 live tools &nbsp;·&nbsp; every number explained",
           chart: hubMark,
         },
         options: {
@@ -177,6 +203,14 @@
           body: "Every day since 1990, with bond pricing, key-rate risk and curve factors.",
           tags: "Key-rate DV01s · hedging<br/>curve PCA · callable bonds",
           chart: curveChart,
+        },
+        backtest: {
+          theme: "terminal", host: "backtest.blessedshoh.dev",
+          kicker: "Backtest lab",
+          title: "Is your trading rule skill, or luck?",
+          body: "Write a rates rule as a formula, run it on Treasury yields since 1990, then test it against chance.",
+          tags: `Example: beat ${RULE.beat}% in sample, ${RULE.outBeat}% after.<br/>Verdict: <b>looks like luck</b>`,
+          chart: luckChart,
         },
       };
 

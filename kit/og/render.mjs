@@ -1,6 +1,7 @@
 // Render the link-preview images from og.html and copy each into its site's public/og.png.
 //
-//   node kit/og/render.mjs            (from the site/ folder)
+//   node kit/og/render.mjs            (from the site/ folder; all variants)
+//   node kit/og/render.mjs backtest   (only the variants named)
 //
 // Uses a Chromium browser in headless mode: Edge on Windows by default, or the one named
 // by the BROWSER environment variable. The PNGs are committed, so this only runs when the
@@ -24,7 +25,10 @@ const candidates = [
 const browser = candidates.find((p) => existsSync(p));
 if (!browser) throw new Error(`no Chromium browser found; set BROWSER. Tried: ${candidates.join(", ")}`);
 
-const targets = { hub: "hub", options: "options", bonds: "bonds" };
+const all = { hub: "hub", options: "options", bonds: "bonds", backtest: "backtest" };
+const named = process.argv.slice(2);
+for (const n of named) if (!(n in all)) throw new Error(`unknown variant ${n}; known: ${Object.keys(all).join(", ")}`);
+const targets = named.length ? Object.fromEntries(named.map((n) => [n, all[n]])) : all;
 const out = join(here, "out");
 mkdirSync(out, { recursive: true });
 

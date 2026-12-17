@@ -242,7 +242,10 @@
     padding: 10px 10px;
   }
   .measure {
+    /* Pinned inside the box: at its default place, after the input, it widened phone pages. */
     position: absolute;
+    left: 0;
+    top: 0;
     visibility: hidden;
     white-space: pre;
     font: 400 15px/1.2 var(--mono);
