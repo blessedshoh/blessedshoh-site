@@ -1,0 +1,90 @@
+---
+import { env } from "cloudflare:workers";
+import { headerLinks, toolSettings, type HeaderLink } from "@blessedshoh/kit/hub-data";
+import "@blessedshoh/kit/tokens.css";
+import SiteHeader from "@blessedshoh/kit/SiteHeader.svelte";
+import Seo from "@blessedshoh/kit/Seo.astro";
+import { article, person, webApplication } from "@blessedshoh/kit/seo";
+import { themeBootScript } from "@blessedshoh/kit/theme";
+import builtIn from "../data/settings.json";
+
+interface Props {
+  title: string;
+  description: string;
+  /** Tools open in Terminal; reading pages pass "paper". */
+  theme?: "paper" | "terminal";
+  section?: string;
+  /** Set on reading pages (guide, methodology, limits): the page is then an article about the lab. */
+  headline?: string;
+}
+
+const { title, description, theme = "terminal", section = "Backtest lab", headline } = Astro.props;
+// A visitor's own choice, if they made one, wins over this default.
+const defaultTheme = theme;
+
+// Header links and the feature banner come from the hub database; the built-in list
+// ships with the page and is used if the database cannot be read.
+let links: HeaderLink[] = builtIn.projects;
+let banner: string | null = builtIn.banner;
+try {
+  const [stored, fromHub] = await Promise.all([
+    toolSettings<{ banner?: string | null }>(env.DB, "backtest"),
+    headerLinks(env.DB, "backtest"),
+  ]);
+  if (fromHub.length > 0) links = fromHub;
+  banner = stored?.banner ?? null;
+} catch {
+  // The built-in list will do.
+}
+
+const canonical = new URL(Astro.url.pathname, Astro.site);
+const lab = webApplication({
+  name: "Backtest lab",
+  url: new URL("/", Astro.site).href,
+  description:
+    "Write a rates trading rule as a formula, backtest it on US Treasury par yields, and see how much of the result luck explains. Run in Python by backtestlab.",
+});
+const jsonLd = headline ? article({ headline, url: canonical.href, description, partOf: lab }) : [lab, person()];
+---
+
+<!doctype html>
+<html lang="en" data-theme={defaultTheme}>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>{title}</title>
+    <meta name="description" content={description} />
+    <meta name="color-scheme" content="dark light" />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <Seo
+      title={title}
+      description={description}
+      canonical={canonical}
+      image={new URL("/og.png", Astro.site)}
+      imageAlt="Backtest lab by blessedshoh"
+      siteName="Backtest lab · blessedshoh"
+      type={headline ? "article" : "website"}
+      jsonLd={jsonLd}
+    />
+    <script is:inline set:html={themeBootScript}></script>
+  </head>
+  <body>
+    <SiteHeader client:load section={section} links={links} theme={defaultTheme} />
+    {banner && <p class="banner" role="status">{banner}</p>}
+    <main>
+      <slot />
+    </main>
+  </body>
+</html>
+
+<style>
+  .banner {
+    margin: 0;
+    padding: 8px 16px;
+    text-align: center;
+    font-size: 13.5px;
+    color: var(--ink);
+    background: var(--panel);
+    border-bottom: 1px solid var(--line);
+  }
+</style>

@@ -1,0 +1,5 @@
+{
+  "api_base": "https://api.blessedshoh.dev",
+  "banner": null,
+  "projects": [{ "title": "Backtest lab", "url": "/", "current": true }]
+}
