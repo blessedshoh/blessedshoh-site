@@ -1,10 +1,14 @@
 ---
+import LabApp from "../components/LabApp.svelte";
+import builtIn from "../data/settings.json";
 import Base from "../layouts/Base.astro";
+
+// The API's address: the built-in one, or PUBLIC_API_BASE in development (.env.development).
+const apiBase = import.meta.env.PUBLIC_API_BASE ?? builtIn.api_base;
+// A shared link's state is read on the server too, so the first paint already shows it.
+const query = Astro.url.search.replace(/^\?/, "");
 ---
 
 <Base title="Backtest lab · blessedshoh" description="Write a rates trading rule as a formula, backtest it on US Treasury par yields, and see how much of the result luck explains.">
-  <div class="wrap" style="padding-top: 44px">
-    <h1>Backtest lab</h1>
-    <p>The lab is being built.</p>
-  </div>
+  <LabApp client:load {apiBase} {query} />
 </Base>
