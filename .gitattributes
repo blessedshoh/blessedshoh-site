@@ -1,1 +1,3 @@
 backtest/src/data/*.json eol=lf
+# Test files: any change of line endings would break them.
+hub/tests/fixtures/* binary
