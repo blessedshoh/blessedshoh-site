@@ -47,7 +47,7 @@ function target(body: Record<string, unknown>): Target {
   return { title, area, storeOnly };
 }
 
-/** POST: makes an uploaded file a version of a document. Answers { item, number, same }. */
+/** POST: makes an uploaded file a version of a document. Answers { item, number, same, title, readable }: see Added. */
 export const saveVersion = (db: D1Database, who: string, request: Request): Promise<Response> =>
   answer(async () => {
     if (Number(request.headers.get("content-length") ?? 0) > MAX_BODY) throw new Invalid("That is too much text.");
@@ -57,8 +57,8 @@ export const saveVersion = (db: D1Database, who: string, request: Request): Prom
     if (typeof key !== "string" || typeof name !== "string" || typeof note !== "string" || typeof text !== "string") {
       throw new Invalid("The request couldn't be read. Try again.");
     }
-    const { item, number, same } = await addVersion(db, who, target(body), { key, name, note, text });
-    return Response.json({ item, number, same });
+    const { item, number, same, title, readable } = await addVersion(db, who, target(body), { key, name, note, text });
+    return Response.json({ item, number, same, title, readable });
   });
 
 /** Percent-encoded for a header's filename*, which allows fewer characters than a web address. */

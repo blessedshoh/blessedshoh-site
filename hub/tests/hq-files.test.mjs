@@ -377,3 +377,25 @@ test("if storage fails, the row stays for the next run; a run takes at most 100"
   assert.equal(s.all("SELECT * FROM hq_blobs").length, 101);
   assert.deepEqual([await pruneFiles(s.db, s.bucket), await pruneFiles(s.db, s.bucket)], [100, 1]);
 });
+
+test("uploading the same file again gives a version its text when it had none", async () => {
+  const s = setup();
+  const cv = { item: s.id("cv") };
+  await put(s, cv, "bytes", { text: "" });
+  const again = await put(s, cv, "bytes", { text: "Now read" });
+  assert.deepEqual([again.number, again.same, again.readable], [1, true, true]);
+  assert.equal((await readText(s.db, cv.item, null, 0, 100)).text, "Now read");
+  assert.equal(entries(s).length, 1);
+  const third = await put(s, cv, "bytes", { text: "Other words" }); // text that is there stays
+  assert.deepEqual([third.same, third.readable], [true, false]);
+  assert.equal((await readText(s.db, cv.item, null, 0, 100)).text, "Now read");
+});
+
+test("an upload left for half a day must be sent again, so the clean-up can't take it while it is saved", async () => {
+  const s = setup();
+  const key = await storeFile(s.db, s.bucket, { ext: "txt", size: 1, sha256: sha("x"), body: "x" });
+  s.raw.exec("UPDATE hq_blobs SET created_at = datetime('now', '-13 hours')");
+  await assert.rejects(addVersion(s.db, OWNER, { item: s.id("cv") }, { key, name: "cv.txt", text: "x" }), /Upload the file again/);
+  s.raw.exec("UPDATE hq_blobs SET created_at = datetime('now', '-11 hours')");
+  assert.equal((await addVersion(s.db, OWNER, { item: s.id("cv") }, { key, name: "cv.txt", text: "x" })).number, 1);
+});

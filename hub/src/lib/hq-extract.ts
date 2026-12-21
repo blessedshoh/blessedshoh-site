@@ -38,7 +38,11 @@ interface Libraries {
 
 const inBrowser: Libraries = {
   async pdf() {
-    const [library, worker] = await Promise.all([import("pdfjs-dist"), import("pdfjs-dist/build/pdf.worker.min.mjs?url")]);
+    const [library, worker] = await Promise.all([
+      // The build for older browsers: the other one needs the very newest and would fail on a phone.
+      import("pdfjs-dist/legacy/build/pdf.mjs"),
+      import("pdfjs-dist/legacy/build/pdf.worker.min.mjs?url"),
+    ]);
     library.GlobalWorkerOptions.workerSrc = worker.default;
     return library as unknown as PdfLibrary;
   },
@@ -54,11 +58,13 @@ async function fromPdf(library: PdfLibrary, bytes: ArrayBuffer): Promise<string>
   try {
     const doc = await task.promise;
     let out = "";
-    // One page past the limit is enough for the server to see that the text was cut.
+    // One page past the limit is enough for the server to see that the text was cut. Each page is
+    // tidied here, so that blanks thrown away later don't count towards it.
     for (let n = 1; n <= doc.numPages && out.length <= MAX_TEXT; n++) {
       const page = await doc.getPage(n);
       const { items } = await page.getTextContent();
-      out += `${(items as { str?: string; hasEOL?: boolean }[]).map((i) => (i.str ?? "") + (i.hasEOL ? "\n" : "")).join("")}\n\n`;
+      const text = tidyText((items as { str?: string; hasEOL?: boolean }[]).map((i) => (i.str ?? "") + (i.hasEOL ? "\n" : "")).join(""));
+      if (text) out += out ? `\n\n${text}` : text;
       page.cleanup();
     }
     return out;
@@ -67,17 +73,34 @@ async function fromPdf(library: PdfLibrary, bytes: ArrayBuffer): Promise<string>
   }
 }
 
-/** A file's text, or why there is none. Never throws: a file that can't be read is still worth storing. */
+/** Text files are mostly UTF-8, but Windows also saves Chinese as GBK or UTF-16. */
+function decode(bytes: ArrayBuffer): string {
+  const [a, b] = new Uint8Array(bytes);
+  if (a === 0xff && b === 0xfe) return new TextDecoder("utf-16le", { fatal: true }).decode(bytes);
+  if (a === 0xfe && b === 0xff) return new TextDecoder("utf-16be", { fatal: true }).decode(bytes);
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch {
+    return new TextDecoder("gb18030", { fatal: true }).decode(bytes);
+  }
+}
+
+/**
+ * A file's text, or why there is none: a file that can't be read is still worth storing. It
+ * throws only when a library didn't load, which is not the file's fault and worth another try.
+ */
 export async function extractText(bytes: ArrayBuffer, ext: string, load: Libraries = inBrowser): Promise<{ text: string; why: "" | Unreadable }> {
   const kind = FILE_TYPES[ext]?.reads ?? null;
   if (kind === null) return { text: "", why: "kind" };
+  const pdf = kind === "pdf" ? await load.pdf() : null;
+  const docx = kind === "docx" ? await load.docx() : null;
   try {
-    if (kind === "text") return { text: tidyText(new TextDecoder().decode(bytes)), why: "" };
-    if (kind === "docx") {
-      const text = tidyText((await (await load.docx()).extractRawText({ arrayBuffer: bytes })).value);
+    if (docx) {
+      const text = tidyText((await docx.extractRawText({ arrayBuffer: bytes })).value);
       return { text, why: text ? "" : "scan" };
     }
-    const text = tidyText(await fromPdf(await load.pdf(), bytes));
+    if (!pdf) return { text: tidyText(decode(bytes)), why: "" };
+    const text = await fromPdf(pdf, bytes);
     // A scan can still carry a stray page number or stamp.
     return (text.match(/[\p{L}\p{N}]/gu)?.length ?? 0) < 20 ? { text: "", why: "scan" } : { text, why: "" };
   } catch (error) {

@@ -57,6 +57,10 @@ export interface Added {
   number: number;
   /** True when the file is the one already there as the newest version, so nothing was added. */
   same: boolean;
+  /** The document's title in HQ. */
+  title: string;
+  /** With `same`: that version had no text until now. */
+  readable: boolean;
 }
 
 /** Makes a stored file the next version of a document. */
@@ -65,18 +69,25 @@ export async function addVersion(db: D1Database, who: string, to: Target, f: { k
   const note = (f.note ?? "").trim();
   if (note.length > MAX_NOTE) throw new Invalid(`The note must be ${MAX_NOTE} characters or fewer.`);
   const blob = await db
-    .prepare("SELECT b.sha256, f.id, f.item_id AS item, f.number FROM hq_blobs b LEFT JOIN hq_files f ON f.key = b.key WHERE b.key = ?")
+    .prepare(`SELECT b.sha256, b.created_at < datetime('now', '-12 hours') AS old, f.id, f.item_id AS item, f.number, i.title
+       FROM hq_blobs b LEFT JOIN hq_files f ON f.key = b.key LEFT JOIN hq_items i ON i.id = f.item_id WHERE b.key = ?`)
     .bind(f.key)
-    .first<{ sha256: string; id: number | null; item: number; number: number }>();
+    .first<{ sha256: string; old: number; id: number | null; item: number; number: number; title: string }>();
   // Already saved, and the answer was lost on the way: give it again instead of a second copy.
-  if (blob?.id && (!("item" in to) || to.item === blob.item)) return { item: blob.item, id: blob.id, number: blob.number, same: false };
-  if (!blob || blob.id) throw new Invalid("That upload was not found. Upload the file again.");
+  if (blob?.id && (!("item" in to) || to.item === blob.item)) {
+    // Store only may have been ticked between the two tries, and it must never be lost.
+    if (!("item" in to) && to.storeOnly && !(await isStoreOnly(db, blob.item))) await setStoreOnly(db, who, blob.item, true);
+    return { item: blob.item, id: blob.id, number: blob.number, same: false, title: blob.title, readable: false };
+  }
+  // An old upload is refused well before pruneFiles() may take it, so the two never meet.
+  if (!blob || blob.id || blob.old) throw new Invalid("That upload was not found. Upload the file again.");
 
   const trimmed = f.text.trim();
   const text = cut(trimmed, MAX_TEXT);
-  const saveText = db
-    .prepare("UPDATE hq_blobs SET text = ?, text_state = ? WHERE key = ?")
-    .bind(text, text === "" ? "none" : text.length < trimmed.length ? "cut" : "ok", f.key);
+  const saveText = (key: string) =>
+    db
+      .prepare("UPDATE hq_blobs SET text = ?, text_state = ? WHERE key = ?")
+      .bind(text, text === "" ? "none" : text.length < trimmed.length ? "cut" : "ok", key);
   const insert = (itemSql: string, ...binds: (string | number)[]) =>
     db
       .prepare(
@@ -85,20 +96,25 @@ export async function addVersion(db: D1Database, who: string, to: Target, f: { k
          RETURNING id, item_id, number`,
       )
       .bind(f.key, name, note, who, ...binds);
-  const added = (row: unknown): Added => {
+  const added = (row: unknown, title: string): Added => {
     const r = row as { id: number; item_id: number; number: number };
-    return { item: r.item_id, id: r.id, number: r.number, same: false };
+    return { item: r.item_id, id: r.id, number: r.number, same: false, title, readable: false };
   };
 
   if ("item" in to) {
     const doc = await mustBe(db, to.item, ["document"], "a document");
     const newest = await db
-      .prepare("SELECT f.id, f.number, b.sha256 FROM hq_files f JOIN hq_blobs b ON b.key = f.key WHERE f.item_id = ? ORDER BY f.number DESC LIMIT 1")
+      .prepare("SELECT f.id, f.number, f.key, b.sha256, b.text_state FROM hq_files f JOIN hq_blobs b ON b.key = f.key WHERE f.item_id = ? ORDER BY f.number DESC LIMIT 1")
       .bind(doc.id)
-      .first<{ id: number; number: number; sha256: string }>();
-    if (newest?.sha256 === blob.sha256) return { item: doc.id, id: newest.id, number: newest.number, same: true };
-    const [, row] = await record(db, who, `Added version ${(newest?.number ?? 0) + 1} of "${doc.title}"`, [saveText, insert("i.id = ?", doc.id)]);
-    return added(row.results[0]);
+      .first<{ id: number; number: number; key: string; sha256: string; text_state: string }>();
+    if (newest?.sha256 === blob.sha256) {
+      // Uploading a file again is how the owner fixes one whose text couldn't be read before.
+      const readable = newest.text_state === "none" && text !== "";
+      if (readable) await saveText(newest.key).run();
+      return { item: doc.id, id: newest.id, number: newest.number, same: true, title: doc.title, readable };
+    }
+    const [, row] = await record(db, who, `Added version ${(newest?.number ?? 0) + 1} of "${doc.title}"`, [saveText(f.key), insert("i.id = ?", doc.id)]);
+    return added(row.results[0], doc.title);
   }
 
   const title = to.title.trim();
@@ -112,10 +128,10 @@ export async function addVersion(db: D1Database, who: string, to: Target, f: { k
       .prepare("INSERT INTO hq_items (source, ext_id, type, title, status, area, edited_at) VALUES ('manual', ?, 'document', ?, ?, ?, datetime('now'))")
       .bind(extId, title, to.status ?? "done", area),
     db.prepare("INSERT INTO hq_documents (item_id, store_only) SELECT id, ? FROM hq_items WHERE source = 'manual' AND ext_id = ?").bind(to.storeOnly ? 1 : 0, extId),
-    saveText,
+    saveText(f.key),
     insert("i.source = 'manual' AND i.ext_id = ?", extId),
   ]);
-  return added(results[3].results[0]);
+  return added(results[3].results[0], title);
 }
 
 /** Hides a document's files from the connector, or shows them again. Only the site calls this. */

@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { test } from "node:test";
 
 import { saveVersion, sendFile, uploadFile } from "../src/lib/hq-files-http.ts";
+import { isStoreOnly } from "../src/lib/hq-files.ts";
 import { MAX_BYTES } from "../src/lib/hq-file-kinds.ts";
 import { fakeBucket, freshDb } from "./d1-shim.mjs";
 
@@ -36,7 +37,7 @@ const newest = (s) => String(s.raw.prepare("SELECT MAX(id) AS id FROM hq_files")
 test("a file goes up, becomes a version, and comes back byte for byte", async () => {
   const s = setup();
   const bytes = Uint8Array.from({ length: 3000 }, (_, i) => (i * 7) % 256);
-  assert.deepEqual(await add(s, bytes, "cv.pdf", { note: "First", text: "Hello" }), { item: 1, number: 1, same: false });
+  assert.deepEqual(await add(s, bytes, "cv.pdf", { note: "First", text: "Hello" }), { item: 1, number: 1, same: false, title: "CV", readable: false });
   assert.deepEqual({ ...s.raw.prepare("SELECT f.name, f.note, f.who, b.text FROM hq_files f JOIN hq_blobs b ON b.key = f.key").get() }, { name: "cv.pdf", note: "First", who: OWNER, text: "Hello" });
   const back = await sendFile(s.db, s.bucket, newest(s), false);
   assert.equal(back.status, 200);
@@ -124,6 +125,12 @@ test("saving again after a lost answer gives the same version, not a second docu
   const answers = [];
   for (let i = 0; i < 2; i++) answers.push(await (await saveVersion(s.db, OWNER, post(body))).json());
   assert.deepEqual(answers[1], answers[0]);
+  // Changed their mind before trying again: store only counts, and the answer names the real document.
+  const again = await (await saveVersion(s.db, OWNER, post({ ...body, title: "Scan 2", store_only: true }))).json();
+  assert.deepEqual([again.title, again.number], ["Scan", 1]);
+  assert.equal(await isStoreOnly(s.db, again.item), true);
+  await saveVersion(s.db, OWNER, post({ ...body, store_only: false })); // never loosens it
+  assert.equal(await isStoreOnly(s.db, again.item), true);
   assert.equal(s.count("hq_items"), 3);
   assert.equal(s.count("hq_files"), 1);
 });

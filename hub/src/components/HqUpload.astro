@@ -75,16 +75,21 @@ const byTitle = [...documents].sort((a, b) => a.title.localeCompare(b.title));
     throw new Problem("You may be signed out. Open HQ in another tab to sign in, then try again.", true);
   }
 
+  /** Makes the sign-in answer 401 when it has run out, instead of sending the page elsewhere. */
+  const ASKED_BY = "XMLHttpRequest";
+  const BROKEN = "The connection broke. Try again. If it keeps happening, open HQ in another tab to check you're still signed in.";
+
   // XMLHttpRequest, because fetch can't report how far an upload has got.
   const send = (file: File, ext: string, sha256: string, progress: (part: number) => void) =>
     new Promise<{ key: string }>((resolve, reject) => {
       const xhr = new XMLHttpRequest();
       xhr.open("PUT", "/admin/hq/files/upload");
+      xhr.setRequestHeader("x-requested-with", ASKED_BY);
       xhr.setRequestHeader("x-hq-ext", ext);
       xhr.setRequestHeader("x-hq-sha256", sha256);
       xhr.upload.addEventListener("progress", (e) => progress(e.loaded / file.size));
       xhr.addEventListener("load", () => answerOf<{ key: string }>(xhr.status, xhr.responseText).then(resolve, reject));
-      xhr.addEventListener("error", () => reject(new Problem("The connection broke. Try again.")));
+      xhr.addEventListener("error", () => reject(new Problem(BROKEN)));
       xhr.send(new Blob([file], { type: "application/octet-stream" }));
     });
 
@@ -118,6 +123,11 @@ const byTitle = [...documents].sort((a, b) => a.title.localeCompare(b.title));
       fresh.hidden = !isNew();
       title!.disabled = fresh.hidden;
     };
+    /** Locks the form while it works, so what is saved is what was there when Upload was pressed. */
+    const busy = (on: boolean) => {
+      for (const el of form.elements) (el as HTMLInputElement).disabled = on;
+      if (!on) show();
+    };
     form.addEventListener("change", (event) => {
       if (event.target === input) {
         say("");
@@ -133,7 +143,7 @@ const byTitle = [...documents].sort((a, b) => a.title.localeCompare(b.title));
       event.preventDefault();
       const file = input.files?.[0];
       if (!file || button.disabled) return;
-      button.disabled = true;
+      busy(true);
       try {
         const ext = extOf(file.name);
         if (file.size === 0) throw new Problem("The file is empty.");
@@ -143,7 +153,9 @@ const byTitle = [...documents].sort((a, b) => a.title.localeCompare(b.title));
           const bytes = await file.arrayBuffer().catch(() => {
             throw new Problem("The file couldn't be opened. Pick it again.");
           });
-          const { text, why } = await extractText(bytes, ext);
+          const { text, why } = await extractText(bytes, ext).catch(() => {
+            throw new Problem("The part of HQ that reads this kind of file didn't load. Try again, or reload the page.");
+          });
           const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
           const sha256 = [...digest].map((b) => b.toString(16).padStart(2, "0")).join("");
           say("Uploading…");
@@ -158,15 +170,16 @@ const byTitle = [...documents].sort((a, b) => a.title.localeCompare(b.title));
           : { item: Number(form.dataset.item ?? select!.value) };
         const response = await fetch("/admin/hq/files/versions", {
           method: "POST",
-          headers: { "content-type": "application/json" },
+          headers: { "content-type": "application/json", "x-requested-with": ASKED_BY },
           body: JSON.stringify({ key: done.key, name: file.name, note: field<HTMLInputElement>("note")!.value, text: done.text, ...chosen }),
         }).catch(() => {
-          throw new Problem("The connection broke. Try again.", true);
+          throw new Problem(BROKEN, true);
         });
-        const saved = await answerOf<{ item: number; number: number; same: boolean }>(response.status, await response.text());
+        const saved = await answerOf<{ item: number; number: number; same: boolean; title: string; readable: boolean }>(response.status, await response.text());
         const hidden = "title" in chosen ? chosen.store_only : (form.dataset.storeOnly ?? select?.selectedOptions[0]?.dataset.storeOnly) === "1";
-        const name = "title" in chosen ? chosen.title.trim() : (select?.selectedOptions[0]?.textContent?.replace(/ \(version \d+\)$/, "") ?? document.querySelector("h1")?.textContent ?? "this document");
-        const words = saved.same ? `This is already the newest version (${saved.number}) of ${name}, so nothing was added.` : `Saved as version ${saved.number} of ${name}.`;
+        const words = !saved.same
+          ? `Saved as version ${saved.number} of ${saved.title}.`
+          : `This is already the newest version (${saved.number}) of ${saved.title}, so nothing was added.${saved.readable && !hidden ? " Claude can read it now." : ""}`;
         const note = done.note && !hidden ? ` ${done.note}` : "";
         done = null;
         titled = false;
@@ -174,13 +187,12 @@ const byTitle = [...documents].sort((a, b) => a.title.localeCompare(b.title));
         button.textContent = "Upload";
         say(words + note);
         await refresh().catch(() => undefined);
-        show();
       } catch (error) {
         if (!(error instanceof Problem && error.again)) done = null;
         button.textContent = "Try again";
         say(error instanceof Error ? error.message : "Something went wrong. Try again.", true);
       } finally {
-        button.disabled = false;
+        busy(false);
       }
     });
     button.disabled = false;
