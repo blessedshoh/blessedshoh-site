@@ -5,9 +5,11 @@ import { test } from "node:test";
 import { createHash } from "node:crypto";
 
 import { deleteItem } from "../src/lib/hq-db.ts";
-import { FILE_TYPES, MAX_BYTES, MAX_TEXT, addVersion, extOf, setStoreOnly, storeFile } from "../src/lib/hq-files.ts";
+import { FILE_TYPES, MAX_BYTES, MAX_TEXT, addVersion, extOf, isStoreOnly, listDocuments, readText, readableVersions, searchTexts, setStoreOnly, storeFile, versions } from "../src/lib/hq-files.ts";
 import { record, undoChange } from "../src/lib/hq-history.ts";
-import { importSql, parseExport } from "../src/lib/hq.ts";
+import { matrix, saveCell } from "../src/lib/hq-track.ts";
+import { applyUpdate, parseUpdate } from "../src/lib/hq-update.ts";
+import { cellFromForm, filtersFrom, importSql, parseExport } from "../src/lib/hq.ts";
 import { Invalid } from "../src/lib/validate.ts";
 import { dumpHq, fakeBucket, freshDb, migration } from "./d1-shim.mjs";
 
@@ -206,4 +208,115 @@ test("store only is a recorded switch on a document", async () => {
   await setStoreOnly(s.db, OWNER, s.id("cv"), false);
   assert.equal(entries(s).at(-1), 'Claude can read "CV" again');
   await assert.rejects(setStoreOnly(s.db, OWNER, s.id("task"), true), Invalid);
+});
+
+test("versions and documents are listed without their text", async () => {
+  const s = setup();
+  await put(s, { item: s.id("cv") }, "one", { text: "" });
+  await put(s, { item: s.id("cv") }, "two!", { note: "Shorter" });
+  const list = await versions(s.db, s.id("cv"));
+  assert.deepEqual(list.map((v) => [v.number, v.name, v.ext, v.size, v.note, v.text_state, v.text_length]), [[2, "cv.txt", "txt", 4, "Shorter", "ok", 4], [1, "cv.txt", "txt", 3, "", "none", 0]]);
+  assert.ok(list.every((v) => !("text" in v)));
+  const { item } = await put(s, { title: "Scan", area: "health", storeOnly: true }, "x");
+  s.raw.exec("UPDATE hq_files SET created_at = '2026-12-01 00:00:00' WHERE item_id != " + item);
+  const docs = await listDocuments(s.db);
+  assert.deepEqual(docs.map((d) => [d.title, d.area, d.store_only, d.versions, d.latest?.number ?? null]), [["Scan", "health", true, 1, 1], ["CV", "career", false, 2, 2], ["Essay", "career", false, 0, null]]);
+  assert.deepEqual((await listDocuments(s.db, { area: "health" })).map((d) => d.title), ["Scan"]);
+  assert.deepEqual((await listDocuments(s.db, { withFiles: true })).map((d) => d.title), ["Scan", "CV"]);
+});
+
+test("text is read in parts that join up to the whole", async () => {
+  const s = setup();
+  const whole = "简历\u{1F600} abc\n".repeat(5_625); // 45,000 characters, emoji counted as one
+  await put(s, { item: s.id("cv") }, "x", { text: whole });
+  const stored = whole.trim();
+  let from = 0;
+  const parts = [];
+  const nexts = [];
+  while (from !== null) {
+    const r = await readText(s.db, s.id("cv"), null, from, 20_000);
+    parts.push(r.text);
+    nexts.push(r.next);
+    from = r.next;
+  }
+  assert.deepEqual(nexts, [20_000, 40_000, null]);
+  assert.equal(parts.join(""), stored);
+  await put(s, { item: s.id("cv") }, "y", { text: "Second" });
+  assert.deepEqual([(await readText(s.db, s.id("cv"), null, 0, 100)).text, (await readText(s.db, s.id("cv"), 1, 0, 2)).text], ["Second", "简历"]);
+  await assert.rejects(readText(s.db, s.id("cv"), 9, 0, 100), /no version 9/);
+  await assert.rejects(readText(s.db, s.id("essay"), null, 0, 100), /no file/);
+});
+
+test("a store-only document gives the connector functions nothing", async () => {
+  const s = setup();
+  const cv = s.id("cv");
+  await put(s, { item: cv }, "x", { name: "secretname.txt", note: "secretnote", text: "secrettext" });
+  assert.equal((await searchTexts(s.db, "SECRET")).length, 1);
+  await setStoreOnly(s.db, OWNER, cv, true);
+  const closed = async () => {
+    assert.equal(await isStoreOnly(s.db, cv), true);
+    await assert.rejects(readText(s.db, cv, null, 0, 100), /store only/);
+    for (const q of ["secretname", "secretnote", "secrettext"]) assert.deepEqual(await searchTexts(s.db, q), [], q);
+    assert.deepEqual(await readableVersions(s.db, cv), []);
+  };
+  await closed();
+  s.raw.exec("UPDATE hq_items SET type = 'note' WHERE id = " + cv);
+  await closed();
+  assert.equal((await versions(s.db, cv)).length, 1); // the owner's page still has it
+});
+
+test("search looks at the newest version only", async () => {
+  const s = setup();
+  await put(s, { item: s.id("cv") }, "x", { text: "Only the first mentions zebras." });
+  await put(s, { item: s.id("cv") }, "y", { text: `${"a ".repeat(200)}Quant  Finance\nresearch${" b".repeat(200)}` });
+  assert.deepEqual(await searchTexts(s.db, "zebras"), []);
+  const [hit] = await searchTexts(s.db, "quant");
+  assert.deepEqual([hit.item, hit.title, hit.number], [s.id("cv"), "CV", 2]);
+  assert.match(hit.excerpt, /a a Quant Finance research b b/);
+  assert.ok(hit.excerpt.length < 260);
+  assert.deepEqual(await searchTexts(s.db, "quant", "health"), []);
+  assert.equal((await searchTexts(s.db, "100%_")).length, 0);
+});
+
+const sent = (s, over = {}) => ({ requirement: "required", status: "uploaded", note: "", ...over });
+test("a cell remembers the version that was sent", async () => {
+  const s = setup();
+  const [cv, program] = [s.id("cv"), s.id("program")];
+  const file = () => s.all("SELECT f.number FROM hq_requirements c LEFT JOIN hq_files f ON f.id = c.file_id")[0].number;
+  const one = await put(s, { item: cv }, "one");
+  const two = await put(s, { item: cv }, "two");
+  await saveCell(s.db, OWNER, cv, program, sent(s, { status: "drafting", file_id: null }));
+  assert.equal(file(), null);
+  await saveCell(s.db, OWNER, cv, program, sent(s, { file_id: null })); // turns uploaded, none chosen
+  assert.equal(file(), 2);
+  await put(s, { item: cv }, "three");
+  await saveCell(s.db, OWNER, cv, program, sent(s, { note: "By post" }));
+  assert.equal(file(), 2);
+  assert.deepEqual((await matrix(s.db, filtersFrom(new URLSearchParams()))).cells[`${cv}:${program}`].file, { id: two.id, number: 2 });
+  await saveCell(s.db, OWNER, cv, program, sent(s, { file_id: one.id }));
+  assert.equal(file(), 1);
+  await saveCell(s.db, OWNER, cv, program, sent(s, { file_id: null }));
+  assert.equal(file(), null);
+  const other = await put(s, { item: s.id("essay") }, "essay");
+  await assert.rejects(saveCell(s.db, OWNER, cv, program, sent(s, { file_id: other.id })), Invalid);
+  await saveCell(s.db, OWNER, s.id("essay"), program, sent(s)); // a new cell, straight to uploaded
+  assert.equal(s.all("SELECT file_id FROM hq_requirements WHERE doc_id = ?", s.id("essay"))[0].file_id, other.id);
+});
+
+test("an update block that marks a cell uploaded records the version too", async () => {
+  const s = setup();
+  const { id } = await put(s, { item: s.id("cv") }, "one");
+  const u = parseUpdate(JSON.stringify({ hq_update: 1, source: "career", requirements: [{ doc: "cv", app: "program", status: "uploaded" }] }));
+  await applyUpdate(s.db, CHAT, u);
+  assert.equal(s.all("SELECT file_id FROM hq_requirements")[0].file_id, id);
+});
+
+test("the checklist form can name a version, clear it, or leave it alone", () => {
+  const form = (over) => {
+    const f = new FormData();
+    for (const [k, v] of Object.entries({ requirement: "required", status: "ready", note: "", ...over })) f.set(k, v);
+    return cellFromForm(f).file_id;
+  };
+  assert.deepEqual([form({}), form({ file: "" }), form({ file: "12" })], [undefined, null, 12]);
+  for (const bad of ["x", "-1", "1.5"]) assert.throws(() => form({ file: bad }), Invalid);
 });

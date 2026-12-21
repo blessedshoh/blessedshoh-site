@@ -52,7 +52,12 @@ export interface Cell {
   note: string;
   /** False for a document merely linked in an export: shown as required until saved. */
   saved: boolean;
+  /** The version of the document this program was sent, or is going to be. */
+  file: { id: number; number: number } | null;
 }
+
+/** What a save sets. `file_id`: a version, null for none, left out to keep what is there. */
+export type CellInput = Pick<Cell, "requirement" | "status" | "note"> & { file_id?: number | null };
 
 export interface MatrixDoc {
   id: number;
@@ -99,17 +104,17 @@ export async function matrix(db: D1Database, f: Filters): Promise<{ docs: Matrix
         "SELECT id, title, status, source, type, organization, deadline FROM hq_items WHERE id IN (SELECT value FROM json_each(?)) ORDER BY deadline IS NULL, deadline, title",
       )
       .bind(ids(pairs.map((p) => p.app_id))),
-    db.prepare("SELECT doc_id, app_id, requirement, status, note FROM hq_requirements WHERE app_id IN (SELECT value FROM json_each(?))").bind(ids(pairs.map((p) => p.app_id))),
+    db.prepare("SELECT c.doc_id, c.app_id, c.requirement, c.status, c.note, c.file_id, f.number FROM hq_requirements c LEFT JOIN hq_files f ON f.id = c.file_id WHERE c.app_id IN (SELECT value FROM json_each(?))").bind(ids(pairs.map((p) => p.app_id))),
   ]);
   const docRows = docs.results as unknown as MatrixDoc[];
   const docStatus = new Map(docRows.map((d) => [d.id, d.status]));
   const cells: Record<string, Cell> = {};
   for (const p of pairs) {
-    cells[`${p.doc_id}:${p.app_id}`] = { requirement: "required", status: docStatus.get(p.doc_id) === "done" ? "ready" : "missing", note: "", saved: false };
+    cells[`${p.doc_id}:${p.app_id}`] = { requirement: "required", status: docStatus.get(p.doc_id) === "done" ? "ready" : "missing", note: "", saved: false, file: null };
   }
-  for (const r of saved.results as unknown as { doc_id: number; app_id: number; requirement: Requirement; status: CellStatus; note: string }[]) {
+  for (const r of saved.results as unknown as { doc_id: number; app_id: number; requirement: Requirement; status: CellStatus; note: string; file_id: number | null; number: number | null }[]) {
     const key = `${r.doc_id}:${r.app_id}`;
-    if (key in cells) cells[key] = { requirement: r.requirement, status: r.status, note: r.note, saved: true };
+    if (key in cells) cells[key] = { requirement: r.requirement, status: r.status, note: r.note, saved: true, file: r.file_id === null ? null : { id: r.file_id, number: r.number! } };
   }
   const appRows = (apps.results as unknown as Omit<MatrixApp, "required" | "missing">[]).map((a) => {
     const mine = docRows.map((d) => cells[`${d.id}:${a.id}`]).filter((c) => c && c.requirement === "required");
@@ -118,19 +123,31 @@ export async function matrix(db: D1Database, f: Filters): Promise<{ docs: Matrix
   return { docs: docRows, apps: appRows, cells };
 }
 
-/** The upsert behind saveCell, for callers that batch several writes (update blocks). */
-export const cellStatement = (db: D1Database, docId: number, appId: number, c: { requirement: Requirement; status: CellStatus; note: string }) =>
+const NEWEST_FILE = "(SELECT id FROM hq_files WHERE item_id = ?1 ORDER BY number DESC LIMIT 1)";
+/**
+ * The upsert behind saveCell, for callers that batch several writes (update blocks). A cell that
+ * turns "uploaded" with no version chosen gets the newest one, so what was sent is on record.
+ */
+export const cellStatement = (db: D1Database, docId: number, appId: number, c: CellInput) =>
   db
     .prepare(
-      `INSERT INTO hq_requirements (doc_id, app_id, requirement, status, note) VALUES (?, ?, ?, ?, ?)
+      `INSERT INTO hq_requirements (doc_id, app_id, requirement, status, note, file_id)
+       VALUES (?1, ?2, ?3, ?4, ?5, COALESCE(?6, CASE WHEN ?4 = 'uploaded' THEN ${NEWEST_FILE} END))
        ON CONFLICT (doc_id, app_id) DO UPDATE SET requirement = excluded.requirement, status = excluded.status,
-       note = excluded.note, updated_at = datetime('now')`,
+       note = excluded.note, updated_at = datetime('now'), file_id = CASE
+         WHEN ?6 IS NOT NULL THEN ?6
+         WHEN ?7 = 0 AND hq_requirements.file_id IS NOT NULL THEN hq_requirements.file_id
+         WHEN excluded.status = 'uploaded' AND hq_requirements.status != 'uploaded' THEN ${NEWEST_FILE}
+       END`,
     )
-    .bind(docId, appId, c.requirement, c.status, c.note);
+    .bind(docId, appId, c.requirement, c.status, c.note, c.file_id ?? null, c.file_id === undefined ? 0 : 1);
 
-export async function saveCell(db: D1Database, who: string, docId: number, appId: number, c: { requirement: Requirement; status: CellStatus; note: string }) {
+export async function saveCell(db: D1Database, who: string, docId: number, appId: number, c: CellInput) {
   const doc = await mustBe(db, docId, ["document"], "a document");
   const app = await mustBe(db, appId, COLUMN_TYPES, "an application, program or scholarship");
+  if (c.file_id && !(await db.prepare("SELECT 1 FROM hq_files WHERE id = ? AND item_id = ?").bind(c.file_id, docId).first())) {
+    throw new Invalid(`That version isn't one of "${doc.title}"'s files.`);
+  }
   await record(db, who, `Checklist: "${doc.title}" for "${app.title}" is ${c.requirement.replace("_", " ")}, ${c.status}`, [
     cellStatement(db, docId, appId, c),
   ]);

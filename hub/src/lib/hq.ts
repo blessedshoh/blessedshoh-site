@@ -546,8 +546,11 @@ export function stageFromForm(form: FormData): Stage {
   return pickFrom(STAGES, field(form, "stage"), "a stage");
 }
 
-export function cellFromForm(form: FormData): { requirement: Requirement; status: CellStatus; note: string } {
+export function cellFromForm(form: FormData): { requirement: Requirement; status: CellStatus; note: string; file_id?: number | null } {
+  const file = form.has("file") ? field(form, "file") : undefined;
+  if (file && !/^[1-9]\d*$/.test(file)) throw new Invalid("Pick a version.");
   return {
+    ...(file === undefined ? {} : { file_id: file === "" ? null : Number(file) }),
     requirement: pickFrom(REQUIREMENTS, field(form, "requirement"), "whether it is required"),
     status: pickFrom(CELL_STATUSES, field(form, "status"), "a document status"),
     note: field(form, "note").slice(0, 500),

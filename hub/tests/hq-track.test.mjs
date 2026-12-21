@@ -61,8 +61,8 @@ test("the checklist's columns are open programs with linked documents; linked ce
   assert.deepEqual(m.docs.map((d) => d.title).sort(), ["CV", "Statement of purpose"]);
   const cv = m.cells[`${id("doc-example-cv")}:${id("program-example-msc")}`];
   const sop = m.cells[`${id("doc-example-sop")}:${id("program-example-msc")}`];
-  assert.deepEqual(cv, { requirement: "required", status: "ready", note: "", saved: false });
-  assert.deepEqual(sop, { requirement: "required", status: "missing", note: "", saved: false });
+  assert.deepEqual(cv, { requirement: "required", status: "ready", note: "", saved: false, file: null });
+  assert.deepEqual(sop, { requirement: "required", status: "missing", note: "", saved: false, file: null });
   assert.equal(m.apps[0].required, 2);
   assert.equal(m.apps[0].missing, 1);
 });
@@ -72,7 +72,7 @@ test("saving a cell stores it, and a ready document no longer counts as missing"
   const before = changes();
   await saveCell(db, "owner", id("doc-example-sop"), id("program-example-msc"), { requirement: "required", status: "ready", note: "max 2 pages" });
   const m = await matrix(db, all);
-  assert.deepEqual(m.cells[`${id("doc-example-sop")}:${id("program-example-msc")}`], { requirement: "required", status: "ready", note: "max 2 pages", saved: true });
+  assert.deepEqual(m.cells[`${id("doc-example-sop")}:${id("program-example-msc")}`], { requirement: "required", status: "ready", note: "max 2 pages", saved: true, file: null });
   assert.equal(m.apps[0].missing, 0);
   assert.equal(changes(), before + 1);
 });
