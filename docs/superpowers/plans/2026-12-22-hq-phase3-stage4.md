@@ -28,6 +28,8 @@
 - A scheduled cloud run on 14 December 2026 searched Gmail and wrote to HQ with nobody present. Google Calendar in such a run is not proven, nor is a run that starts from a fresh session. Task 1 checks both.
 - A cloud task gets all the owner's connectors, including Gmail's send tool. No documented setting limits a run to some of a connector's tools. "Never send" is therefore a rule in the prompt, not a lock.
 
+- **Task 1's result, 22 December 2026:** a one-time run in a fresh cloud session read Gmail, Google Calendar and HQ with nobody present and no permission prompt, with `allowed_tools` `["ToolSearch"]`. The connectors can be limited to Gmail, Google Calendar and HQ with `mcp_connections`. Naming only the reading tools in `permitted_tools` did not hide the others: the run still listed Gmail's send tool. Whether a call to it would be refused was not tried, so "never send" stays a rule in the prompt.
+
 ## Decisions made in this plan
 
 - **(call)** `hq_state` holds one new key, `swept_to`: the time up to which mail has been read, in seconds since 1970. It is set by `hq_sweep_done`, never by starting, so a sweep that breaks off is read again.
@@ -252,6 +254,6 @@ you were unsure about. If nothing mattered, say so in one line.
 1. Merge into main and push. There is no migration.
 2. Deploy the hub, then the connector.
 3. **Owner:** refresh the HQ connector's tools in claude.ai. The project instructions don't change.
-4. Create the task "HQ email sweep": the prompt from `docs/hq-sweep.md`, `CRON_TZ=Asia/Shanghai 0 20 * * 3,6` (Wednesday and Saturday, 20:00), environment "Default", model `claude-sonnet-5-6`, `allowed_tools` `["ToolSearch"]`, no `sources`. Show the owner the full settings first.
+4. Create the task "HQ email sweep": the prompt from `docs/hq-sweep.md`, `CRON_TZ=Asia/Shanghai 0 20 * * 3,6` (Wednesday and Saturday, 20:00), environment "Default", model `claude-sonnet-5-6`, `allowed_tools` `["ToolSearch"]`, no `sources`, `mcp_connections` holding only Gmail, Google Calendar and HQ. Show the owner the full settings first.
 5. Run it once straight away with the owner there. Read the log: nothing outside HQ was written, and `hq_sweep_done` was called. The owner looks through "New since your last look" and undoes what is wrong.
 6. If more than a few entries were wrong, pause the task, correct the prompt and repeat step 5.
