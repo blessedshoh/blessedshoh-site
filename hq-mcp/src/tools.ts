@@ -222,8 +222,12 @@ function asForm(it: HqItem, change: Record<string, unknown>): FormData {
 export const SWEEP_TOOLS = ["hq_add_item", "hq_update_item", "hq_log_touch", "hq_set_stage", "hq_set_letter", "hq_set_area", "hq_log"] as const;
 const bySweep = { sweep: z.boolean().optional().describe("Only the scheduled email sweep sets this, to true") };
 
-/** "2026-12-23 20:00" in Shanghai, from seconds since 1970. */
-const shanghaiTime = (seconds: number) => new Date((seconds + 8 * 3600) * 1000).toISOString().slice(0, 16).replace("T", " ");
+/** All the sweep may change on an item HQ already has: the rest is the owner's own notes. */
+const SWEEP_CHANGES = ["status", "deadline", "submitted", "decision", "event"];
+
+/** "2026-12-23 12:00" in UTC, from seconds since 1970. */
+const utcTime = (seconds: number) => new Date(seconds * 1000).toISOString().slice(0, 16).replace("T", " ");
+const shanghaiTime = (seconds: number) => utcTime(seconds + 8 * 3600);
 
 /** How much of the Me page hq_overview shows. */
 const ME_LIMIT = 8000;
@@ -394,6 +398,18 @@ export function toolDefs(db: D1Database, files: R2Bucket, who = "claude-connecto
         form.set("links", (a.links ?? []).join("\n"));
         if (/\bUNCONFIRMED\b/.test(a.details ?? "")) form.set("unconfirmed", "1");
         const input: ItemInput = itemFromForm(form);
+        if (a.sweep) {
+          if (a.links?.length) throw new Invalid("The email sweep can't save links.");
+          // An email may leave the firm out, so a missing organization still counts as the same item.
+          const same = await db
+            .prepare(
+              `SELECT id, title FROM hq_items WHERE type = ?1 AND lower(trim(title)) = lower(trim(?2))
+               AND (lower(trim(organization)) = lower(trim(?3)) OR trim(organization) = '' OR trim(?3) = '') LIMIT 1`,
+            )
+            .bind(input.type, input.title, input.organization)
+            .first<{ id: number; title: string }>();
+          if (same) return `Already in HQ as #${same.id} ${same.title}. Nothing added.`;
+        }
         const id = await saveItem(db, by(a), null, input);
         return `Added #${id} "${input.title}" (${input.type}, ${input.status}): ${link(id)}`;
       },
@@ -418,6 +434,14 @@ export function toolDefs(db: D1Database, files: R2Bucket, who = "claude-connecto
         const { item: _item, source: _source, sweep: _sweep, ...change } = a;
         const changed = Object.keys(change).filter((k) => change[k as keyof typeof change] !== undefined);
         if (changed.length === 0) return `Nothing to change on #${it.id}.`;
+        if (a.sweep) {
+          const other = changed.filter((k) => !SWEEP_CHANGES.includes(k) || !change[k as keyof typeof change]);
+          if (other.length > 0) throw new Invalid(`The email sweep can only set an item's status and dates, not change or clear: ${other.join(", ")}. Put what happened in hq_log.`);
+          // A false or misread email must not switch off the alerts for a real deadline.
+          if (it.deadline && it.deadline >= today() && a.deadline && a.deadline > it.deadline) {
+            throw new Invalid(`#${it.id} has the deadline ${it.deadline}, which is still ahead. The email sweep can't move it later: put both dates in the report.`);
+          }
+        }
         const input = itemFromForm(asForm(it, change));
         await saveItem(db, by(a), it.id, input);
         return `Updated #${it.id} "${input.title}" (${changed.join(", ")}): ${link(it.id)}`;
@@ -445,7 +469,7 @@ export function toolDefs(db: D1Database, files: R2Bucket, who = "claude-connecto
         if (a.sweep && (await db.prepare("SELECT 1 FROM hq_touches WHERE item_id = ? AND day = ? AND channel = ? AND direction = ?").bind(it.id, t.day, t.channel, t.direction).first())) {
           return `Already logged for #${it.id} ${it.title} on ${t.day}.`;
         }
-        const s = await logTouch(db, by(a), it.id, t);
+        const s = await logTouch(db, by(a), it.id, t, a.sweep);
         return `Logged for #${it.id} ${it.title}. Stage now ${s.stage}${s.follow_up ? `; follow up on ${s.follow_up}` : ""}.`;
       },
     }),
@@ -630,6 +654,9 @@ export function toolDefs(db: D1Database, files: R2Bucket, who = "claude-connecto
         const area = await knownArea(db, a.area);
         const it = a.item === undefined ? null : await resolve(db, a.item);
         const day = isoDay(a.day ?? "", "day") ?? today();
+        if (a.sweep && (await db.prepare("SELECT 1 FROM hq_journal WHERE area = ? AND day = ? AND lower(trim(text)) = lower(trim(?))").bind(area, day, a.text).first())) {
+          return `Already in the journal for ${area} on ${day}.`;
+        }
         await addJournal(db, by(a), { area, text: a.text, day, milestone: a.milestone ?? false, item_id: it?.id ?? null }, today());
         return `Added a ${a.milestone ? "milestone" : "journal entry"} to ${area} for ${day}.`;
       },
@@ -733,13 +760,18 @@ export function toolDefs(db: D1Database, files: R2Bucket, who = "claude-connecto
       write: false,
       async run() {
         const w = await sweepWindow(db);
+        const { results: journal } = await db
+          .prepare("SELECT day, area, substr(text, 1, 200) AS text FROM hq_journal WHERE day >= ? AND day <= ? ORDER BY day DESC, id DESC LIMIT 50")
+          .bind(shanghaiTime(w.from).slice(0, 10), shanghaiTime(w.upTo).slice(0, 10))
+          .all<{ day: string; area: string; text: string }>();
         return [
-          `Read mail from ${shanghaiTime(w.from)} to ${shanghaiTime(w.upTo)} (Shanghai).`,
+          `Read mail from ${shanghaiTime(w.from)} to ${shanghaiTime(w.upTo)} (Shanghai). In UTC: ${utcTime(w.from)} to ${utcTime(w.upTo)}.`,
           `Gmail search: after:${w.from} before:${w.upTo} -in:drafts -in:spam -in:trash -in:chats`,
           `When everything in it is recorded, call hq_sweep_done with up_to: ${w.upTo}.`,
           w.behind
             ? "More mail is waiting after this window. Finish it, then call hq_sweep_start again."
             : "This window reaches the present: read the calendar for the next 30 days too.",
+          ...(journal.length === 0 ? [] : ["Already in the journal for this period:", ...journal.map((j) => `- ${j.day} ${j.area}: ${j.text}`)]),
         ].join("\n");
       },
     }),

@@ -348,9 +348,17 @@ export const touchStatement = (db: D1Database, itemId: number, t: { day: string;
   db.prepare("INSERT INTO hq_touches (item_id, day, channel, direction, summary) VALUES (?, ?, ?, ?, ?)").bind(itemId, t.day, t.channel, t.direction, t.summary.slice(0, 1000));
 
 /** Logs a message, call or chat and applies the follow-up rules. Returns the new state. */
-export async function logTouch(db: D1Database, who: string, itemId: number, t: { day: string; channel: Channel; direction: "out" | "in"; summary: string }): Promise<ContactState> {
+/** With `backfill`, a message older than the newest one logged is added without touching the stage or the follow-up. */
+export async function logTouch(
+  db: D1Database,
+  who: string,
+  itemId: number,
+  t: { day: string; channel: Channel; direction: "out" | "in"; summary: string },
+  backfill = false,
+): Promise<ContactState> {
   const now = await mustBeContact(db, itemId);
-  const { stage, follow_up, follow_ups_sent } = applyTouch(now, t, now.area === "career");
+  const old = backfill && (await db.prepare("SELECT 1 FROM hq_touches WHERE item_id = ? AND day > ?").bind(itemId, t.day).first()) !== null;
+  const { stage, follow_up, follow_ups_sent } = old ? now : applyTouch(now, t, now.area === "career");
   const next: ContactState = { stage, follow_up, follow_ups_sent };
   await record(db, who, `${t.direction === "out" ? "Wrote to" : "Heard from"} "${now.title}" (${t.channel}, ${t.day})`, [
     ensureContact(db, itemId),

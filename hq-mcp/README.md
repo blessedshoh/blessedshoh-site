@@ -1,6 +1,6 @@
 # HQ connector
 
-A private remote MCP server that lets Claude (claude.ai and the Claude apps) read and update HQ, the owner's private headquarters at `/admin/hq`. It runs as the Worker `blessedshoh-hq-mcp` at `https://hq-mcp.blessedshoh.dev/mcp` and uses the hub's D1 database through the hub's own HQ code (`../hub/src/lib`). The same rules and the same change log apply as in HQ's pages. Every write is logged as `claude-connector`, shows as new on HQ's front page, and can be undone there.
+A private remote MCP server that lets Claude (claude.ai and the Claude apps) read and update HQ, the owner's private headquarters at `/admin/hq`. It runs as the Worker `blessedshoh-hq-mcp` at `https://hq-mcp.blessedshoh.dev/mcp` and uses the hub's D1 database through the hub's own HQ code (`../hub/src/lib`). The same rules and the same change log apply as in HQ's pages. Every write is logged as `claude-connector` (`claude-sweep` when the scheduled email sweep makes it), shows as new on HQ's front page, and can be undone there.
 
 **Tools:**
 
@@ -26,8 +26,12 @@ A private remote MCP server that lets Claude (claude.ai and the Claude apps) rea
 | `hq_set_area` | write | Set an area's status, mood or goal |
 | `hq_log` | write | Add a journal entry or a milestone |
 | `hq_save_document` | write | Save a text or Markdown document as a new document or a new version; never replaces one |
+| `hq_sweep_start` | read | For the scheduled email sweep: which stretch of mail to read next |
+| `hq_sweep_done` | write | For the scheduled email sweep: marks that mail as read |
 
 There is no delete tool and no undo tool: undoing is done by the owner, on the site.
+
+**The email sweep** is a scheduled Claude task; its prompt is [docs/hq-sweep.md](../docs/hq-sweep.md). Seven write tools take `sweep: true` from it. Such a change is labelled as the sweep's and held to stricter rules: no repeats, on an existing item only the status and dates, no links, no goals, and no moving an upcoming deadline later.
 
 **Documents.** The files are in the private R2 bucket `blessedshoh-hq-files`; the owner uploads them at `/admin/hq/files`, where the browser takes their text out. The tools read that text, never the file itself. A document the owner marks "store only" still appears with its title, status, dates and notes, but no tool gives its file names, sizes, version notes or text, and none can add a version. Only the site has the switch.
 

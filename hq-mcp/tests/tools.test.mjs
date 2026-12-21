@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
-import { importSql, parseExport } from "../../hub/src/lib/hq.ts";
+import { addDays, importSql, parseExport, todayIn } from "../../hub/src/lib/hq.ts";
 import { listChanges, undoChange } from "../../hub/src/lib/hq-history.ts";
 import { MAX_TEXT } from "../../hub/src/lib/hq-file-kinds.ts";
 import { finishSweep, sweepWindow, sweptTo } from "../../hub/src/lib/hq-sweep.ts";
@@ -513,4 +513,80 @@ test("the sweep's prompt only names tools it may use", () => {
   for (const name of named) assert.ok(known.has(name), name);
   assert.deepEqual(named.filter((n) => known.get(n).write).sort(), [...SWEEP_TOOLS, "hq_sweep_done"].sort());
   assert.doesNotMatch(prompt, /@/); // the repo is public
+  for (const rule of [/one short term at a time/, /oldest first/, /sender's address/, /Never save a link/, /Message times are in UTC/, /a change to HQ gave an\s+error/, /area: people/, /only its status and dates/]) assert.match(prompt, rule);
+});
+
+test("the sweep doesn't add an item HQ already has", async () => {
+  const { call, raw, db, id } = setup();
+  const add = { type: "application", title: "analyst PROGRAMME ", organization: "example bank", status: "submitted" };
+  assert.match(await call("hq_add_item", { ...add, sweep: true }), new RegExp(`^Already in HQ as #${id("app-analyst")} `));
+  assert.match(await call("hq_add_item", { type: "contact", title: "Jane Example", status: "idea", sweep: true }), /^Already in HQ/); // the firm wasn't in the email
+  assert.equal((await listChanges(db)).length, 0);
+  assert.match(await call("hq_add_item", { ...add, organization: "Example Fund", sweep: true }), /^Added/);
+  assert.match(await call("hq_add_item", { ...add, type: "task", sweep: true }), /^Added/);
+  assert.match(await call("hq_add_item", add), /^Added/); // in a chat, the owner may mean it
+  assert.equal(raw.prepare("SELECT COUNT(*) AS n FROM hq_items WHERE lower(trim(title)) = 'analyst programme'").get().n, 4);
+});
+
+test("the sweep doesn't add the same journal entry twice, and sees what is already there", async () => {
+  const { call, raw } = setup();
+  raw.prepare("INSERT INTO hq_state (key, value) VALUES ('swept_to', ?)").run(String(Math.floor(Date.now() / 1000) - 3 * 86_400));
+  const day = todayIn();
+  const entry = { area: "projects", text: "The course confirmed a place", day };
+  assert.doesNotMatch(await call("hq_sweep_start"), /Already in the journal/);
+  await call("hq_log", { ...entry, sweep: true });
+  assert.match(await call("hq_log", { ...entry, text: "the course confirmed a place ", sweep: true }), /^Already in the journal/);
+  assert.equal(raw.prepare("SELECT COUNT(*) AS n FROM hq_journal").get().n, 1);
+  await call("hq_log", { ...entry, text: "Old news", day: "2020-01-01" });
+  const start = await call("hq_sweep_start");
+  assert.match(start, new RegExp(`Already in the journal for this period:\\n- ${day} projects: The course confirmed a place`));
+  assert.doesNotMatch(start, /Old news/);
+});
+
+test("an older message found later doesn't undo what a newer one settled", async () => {
+  const { call, raw, id } = setup();
+  const state = () => ({ ...raw.prepare("SELECT stage, follow_up FROM hq_contacts WHERE item_id = ?").get(id("contact-jane")) });
+  await call("hq_log_touch", { contact: "contact-jane", direction: "in", day: "2026-12-03" }); // from a chat
+  const out = await call("hq_log_touch", { contact: "contact-jane", direction: "out", day: "2026-12-01", sweep: true });
+  assert.deepEqual(state(), { stage: "replied", follow_up: null });
+  assert.match(out, /Stage now replied\.$/);
+  assert.equal(raw.prepare("SELECT COUNT(*) AS n FROM hq_touches").get().n, 2);
+  await call("hq_log_touch", { contact: "contact-jane", direction: "out", day: "2026-12-05", sweep: true });
+  assert.deepEqual(state(), { stage: "replied", follow_up: "2026-12-12" });
+});
+
+test("on an item HQ has, the sweep changes only the status and dates", async () => {
+  const { call, raw, db } = setup();
+  const before = dumpHq(raw);
+  for (const field of [{ details: "Invited" }, { next_action: "Reply" }, { links: ["https://example.com"] }, { title: "Other" }, { type: "note" }, { area: "people" }, { organization: "Other" }, { priority: "low" }, { deadline: null }, { event: "" }]) {
+    await assert.rejects(call("hq_update_item", { item: "app-analyst", status: "interview", ...field, sweep: true }), Invalid, JSON.stringify(field));
+  }
+  assert.deepEqual(dumpHq(raw), before);
+  assert.equal((await listChanges(db)).length, 0);
+  await assert.rejects(call("hq_add_item", { type: "contact", title: "New", status: "idea", links: ["https://example.com"], sweep: true }), Invalid);
+});
+
+test("the sweep can't push back a deadline that is still ahead", async () => {
+  const { call, raw, id } = setup();
+  const ahead = (n) => addDays(todayIn(), n);
+  const deadline = () => raw.prepare("SELECT deadline FROM hq_items WHERE id = ?").get(id("app-analyst")).deadline;
+  const set = (d, sweep = true) => call("hq_update_item", { item: "app-analyst", deadline: d, sweep });
+  await set(ahead(5));
+  await assert.rejects(set(ahead(20)), /still ahead/);
+  assert.equal(deadline(), ahead(5));
+  await set(ahead(3)); // a test due sooner
+  assert.equal(deadline(), ahead(3));
+  await set(ahead(20), false); // the owner, in a chat
+  assert.equal(deadline(), ahead(20));
+  await set(ahead(-1), false);
+  await set(ahead(6)); // the old one has passed
+  assert.equal(deadline(), ahead(6));
+});
+
+test("the sweep's period is given in UTC as well", async () => {
+  const { call } = setup();
+  const out = await call("hq_sweep_start");
+  const [, from, before] = /after:(\d+) before:(\d+) /.exec(out).map(Number);
+  const utc = (s) => new Date(s * 1000).toISOString().slice(0, 16).replace("T", " ");
+  assert.ok(out.includes(`In UTC: ${utc(from)} to ${utc(before)}.`), out);
 });
