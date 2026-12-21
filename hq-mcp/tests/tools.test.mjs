@@ -1,6 +1,7 @@
 // The HQ connector's tools, run against a fresh database with the hub's migrations.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
 import { importSql, parseExport } from "../../hub/src/lib/hq.ts";
@@ -502,4 +503,14 @@ test("the overview says when email was last checked, once a sweep has run", asyn
   assert.doesNotMatch(await call("hq_overview"), /Email last checked/);
   raw.prepare("INSERT INTO hq_state (key, value) VALUES ('swept_to', ?)").run(String(Math.floor(Date.now() / 1000) - 3 * 86_400));
   assert.match(await call("hq_overview"), /Email last checked for HQ: 3 days ago/);
+});
+
+test("the sweep's prompt only names tools it may use", () => {
+  const { defs } = setup();
+  const prompt = readFileSync(new URL("../../docs/hq-sweep.md", import.meta.url), "utf8");
+  const named = [...new Set(prompt.match(/\bhq_[a-z_]+[a-z]/g))];
+  const known = new Map(defs.map((d) => [d.name, d]));
+  for (const name of named) assert.ok(known.has(name), name);
+  assert.deepEqual(named.filter((n) => known.get(n).write).sort(), [...SWEEP_TOOLS, "hq_sweep_done"].sort());
+  assert.doesNotMatch(prompt, /@/); // the repo is public
 });
