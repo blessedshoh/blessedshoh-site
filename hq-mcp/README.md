@@ -1,15 +1,17 @@
 # HQ connector
 
-A private remote MCP server that lets Claude (claude.ai and the Claude apps) read and update HQ, the owner's planner at `/admin/hq`. It runs as the Worker `blessedshoh-hq-mcp` at `https://hq-mcp.blessedshoh.dev/mcp` and uses the hub's D1 database through the hub's own HQ code (`../hub/src/lib`). The same rules and the same change log apply as in HQ's pages. Every write is logged as `claude-connector`.
+A private remote MCP server that lets Claude (claude.ai and the Claude apps) read and update HQ, the owner's private headquarters at `/admin/hq`. It runs as the Worker `blessedshoh-hq-mcp` at `https://hq-mcp.blessedshoh.dev/mcp` and uses the hub's D1 database through the hub's own HQ code (`../hub/src/lib`). The same rules and the same change log apply as in HQ's pages. Every write is logged as `claude-connector`, shows as new on HQ's front page, and can be undone there.
 
 **Tools:**
 
 | Tool | Kind | What it does |
 | --- | --- | --- |
+| `hq_overview` | read | Start here: the Me page, where each area stands, the next 30 days, the latest changes |
 | `hq_today` | read | What needs attention today (the Today page) |
-| `hq_search` | read | Find items by words, type, status and source |
+| `hq_search` | read | Find items by words, area, type, status and source; words alone also search the pages and the journal |
 | `hq_get` | read | One item in full: fields, related items, networking, letters, checklist, firm slots |
 | `hq_firms` | read | Firm application limits and slots used |
+| `hq_read_page` | read | The Me page or an area's notes page, with its version |
 | `hq_add_item` | write | Add an item |
 | `hq_update_item` | write | Change some fields of an item |
 | `hq_log_touch` | write | Log a message or chat with a contact (sets the follow-up) |
@@ -18,14 +20,17 @@ A private remote MCP server that lets Claude (claude.ai and the Claude apps) rea
 | `hq_set_requirement` | write | Update the document checklist |
 | `hq_set_firm` | write | Set a firm's application limit |
 | `hq_apply_update` | write | Apply an HQ update block, the same format as the Import page (`check_only` to preview) |
+| `hq_edit_page` | write | Add to a page, or replace one exact piece of it; refused if the page changed since it was read |
+| `hq_set_area` | write | Set an area's status, mood or goal |
+| `hq_log` | write | Add a journal entry or a milestone |
 
-There is no delete tool.
+There is no delete tool and no undo tool: undoing is done by the owner, on the site.
 
 **Sign-in.** The Worker is its own OAuth server (`@cloudflare/workers-oauth-provider`). Claude registers itself and sends the owner to a consent page. The owner then signs in with Cloudflare Access, using an Access for SaaS (OIDC) application and the same email code as the admin. A token is issued only if the email Access confirms equals the `HQ_OWNER_EMAIL` secret. If any setting is missing, nobody gets in.
 
 ## Owner setup (once)
 
-Do these from the `site/hq-mcp` folder after the hub has migration 0004.
+Do these from the `site/hq-mcp` folder after the hub's database has migrations 0004 and 0005. The connector needs 0005 (areas, pages, journal, history) before it is deployed: its writes fail without it.
 
 1. **Create the Access for SaaS application.** In Cloudflare Zero Trust, go to Access → Applications → Add an application → SaaS:
    - Application: `HQ connector` (custom), authentication protocol **OIDC**.
@@ -51,6 +56,12 @@ Do these from the `site/hq-mcp` folder after the hub has migration 0004.
    - Connect, press Continue on the consent page, then sign in with your email code.
    - Turn the connector on in the chats or Project where you plan.
 5. **Tell Claude when to use it.** Open HQ's Import page, copy the **Claude instructions**, and paste them into the Claude Project's instructions.
+6. **Let Claude save without a prompt each time.** Only chats with the connector turned on can save. claude.ai may ask for approval on every write until the tools are set to always allow, in the connector's settings.
+7. **Fill in the Me page.** In a chat with the connector on, paste:
+
+   > Interview me to fill in the Me page in HQ. Ask one question at a time, use my own words, skip anything I don't want to answer, and show me the text before you save it.
+
+After an update that adds or changes tools, open the connector in claude.ai's settings and refresh its tools, then copy the Claude instructions again.
 
 ## Cutting access
 

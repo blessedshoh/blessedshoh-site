@@ -167,3 +167,14 @@ test("the Claude instructions list every type, status and stage", () => {
   assert.match(text, /"masters" for master's/);
   assert.match(text, /use the source this Project is about/);
 });
+
+test("the instructions cover the whole life: the overview first, areas, and what never to save", () => {
+  const text = claudeInstructions();
+  assert.match(text, /my private headquarters/);
+  assert.match(text, /hq_overview/);
+  for (const id of ["career", "projects", "people", "health"]) assert.match(text, new RegExp(`"${id}"`));
+  assert.match(text, /without asking/);
+  assert.match(text, /in one line/);
+  assert.match(text, /Never save a guess/);
+  assert.match(text, /passwords, or card, account or ID numbers/);
+});
