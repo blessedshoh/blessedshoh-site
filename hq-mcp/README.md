@@ -8,29 +8,34 @@ A private remote MCP server that lets Claude (claude.ai and the Claude apps) rea
 | --- | --- | --- |
 | `hq_overview` | read | Start here: the Me page, where each area stands, the next 30 days, the latest changes |
 | `hq_today` | read | What needs attention today (the Today page) |
-| `hq_search` | read | Find items by words, area, type, status and source; words alone also search the pages and the journal |
+| `hq_search` | read | Find items by words, area, type, status and source; words alone also search the pages, the journal and the text of documents |
 | `hq_get` | read | One item in full: fields, related items, networking, letters, checklist, firm slots |
 | `hq_firms` | read | Firm application limits and slots used |
 | `hq_read_page` | read | The Me page or an area's notes page, with its version |
+| `hq_list_documents` | read | The owner's documents, each with its newest version and whether it can be read |
+| `hq_read_document` | read | The text of a document's version, 20,000 characters at a time |
 | `hq_add_item` | write | Add an item |
 | `hq_update_item` | write | Change some fields of an item |
 | `hq_log_touch` | write | Log a message or chat with a contact (sets the follow-up) |
 | `hq_set_stage` | write | Set a contact's networking stage |
 | `hq_set_letter` | write | Create or change a recommendation letter |
-| `hq_set_requirement` | write | Update the document checklist |
+| `hq_set_requirement` | write | Update the document checklist, and which version was sent |
 | `hq_set_firm` | write | Set a firm's application limit |
 | `hq_apply_update` | write | Apply an HQ update block, the same format as the Import page (`check_only` to preview) |
 | `hq_edit_page` | write | Add to a page, or replace one exact piece of it; refused if the page changed since it was read |
 | `hq_set_area` | write | Set an area's status, mood or goal |
 | `hq_log` | write | Add a journal entry or a milestone |
+| `hq_save_document` | write | Save a text or Markdown document as a new document or a new version; never replaces one |
 
 There is no delete tool and no undo tool: undoing is done by the owner, on the site.
+
+**Documents.** The files are in the private R2 bucket `blessedshoh-hq-files`; the owner uploads them at `/admin/hq/files`, where the browser takes their text out. The tools read that text, never the file itself. A document the owner marks "store only" still appears with its title, status, dates and notes, but no tool gives its file names, sizes, version notes or text, and none can add a version. Only the site has the switch.
 
 **Sign-in.** The Worker is its own OAuth server (`@cloudflare/workers-oauth-provider`). Claude registers itself and sends the owner to a consent page. The owner then signs in with Cloudflare Access, using an Access for SaaS (OIDC) application and the same email code as the admin. A token is issued only if the email Access confirms equals the `HQ_OWNER_EMAIL` secret. If any setting is missing, nobody gets in.
 
 ## Owner setup (once)
 
-Do these from the `site/hq-mcp` folder after the hub's database has migrations 0004 and 0005. The connector needs 0005 (areas, pages, journal, history) before it is deployed: its writes fail without it.
+Do these from the `site/hq-mcp` folder after the hub's database has migrations 0004 to 0006 and the bucket exists. The connector needs 0005 (areas, pages, journal, history) and 0006 (documents) before it is deployed: its writes fail without them. To make the bucket, switch on R2 in the Cloudflare dashboard, then run `node node_modules/wrangler/bin/wrangler.js r2 bucket create blessedshoh-hq-files`, and leave its public access off.
 
 1. **Create the Access for SaaS application.** In Cloudflare Zero Trust, go to Access → Applications → Add an application → SaaS:
    - Application: `HQ connector` (custom), authentication protocol **OIDC**.

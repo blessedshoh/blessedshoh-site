@@ -228,3 +228,26 @@ export async function searchTexts(db: D1Database, q: string, area?: string): Pro
     .all<{ item: number; title: string; number: number; excerpt: string }>();
   return results.map((r) => ({ ...r, excerpt: r.excerpt.replace(/\s+/g, " ").trim() }));
 }
+
+// --- cleaning up -----------------------------------------------------------------------------------
+
+/**
+ * Deletes stored files that nothing uses and no undo can bring back: uploads that were never
+ * finished, and files whose version was removed longer ago than the history goes. At most 100 a
+ * run. The file goes first, so a failure leaves the row for the next run to find. Returns how many.
+ */
+export async function pruneFiles(db: D1Database, bucket: R2Bucket): Promise<number> {
+  const { results } = await db
+    .prepare(
+      `SELECT b.key FROM hq_blobs b WHERE b.created_at < datetime('now', '-1 day')
+       AND NOT EXISTS (SELECT 1 FROM hq_files f WHERE f.key = b.key)
+       AND NOT EXISTS (SELECT 1 FROM hq_history_rows r WHERE r.tbl = 'hq_files' AND (instr(r.before, b.key) > 0 OR instr(r.after, b.key) > 0))
+       LIMIT 100`,
+    )
+    .all<{ key: string }>();
+  if (results.length === 0) return 0;
+  const keys = results.map((r) => r.key);
+  await bucket.delete(keys);
+  await db.prepare("DELETE FROM hq_blobs WHERE key IN (SELECT value FROM json_each(?))").bind(JSON.stringify(keys)).run();
+  return keys.length;
+}

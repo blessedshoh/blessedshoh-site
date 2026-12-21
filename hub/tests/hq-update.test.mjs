@@ -177,4 +177,6 @@ test("the instructions cover the whole life: the overview first, areas, and what
   assert.match(text, /in one line/);
   assert.match(text, /Never save a guess/);
   assert.match(text, /passwords, or card, account or ID numbers/);
+  assert.match(text, /hq_list_documents before you write a CV/);
+  assert.match(text, /hq_save_document/);
 });

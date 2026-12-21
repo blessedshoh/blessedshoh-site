@@ -6,8 +6,8 @@ import { createHash } from "node:crypto";
 
 import { deleteItem } from "../src/lib/hq-db.ts";
 import { FILE_TYPES, MAX_BYTES, MAX_TEXT, extOf } from "../src/lib/hq-file-kinds.ts";
-import { addVersion, isStoreOnly, listDocuments, readText, readableVersions, searchTexts, setStoreOnly, storeFile, versions } from "../src/lib/hq-files.ts";
-import { record, undoChange } from "../src/lib/hq-history.ts";
+import { addVersion, isStoreOnly, listDocuments, pruneFiles, readText, readableVersions, searchTexts, setStoreOnly, storeFile, versions } from "../src/lib/hq-files.ts";
+import { pruneHistory, record, undoChange } from "../src/lib/hq-history.ts";
 import { matrix, saveCell } from "../src/lib/hq-track.ts";
 import { applyUpdate, parseUpdate } from "../src/lib/hq-update.ts";
 import { cellFromForm, filtersFrom, importSql, parseExport } from "../src/lib/hq.ts";
@@ -334,4 +334,46 @@ test("the checklist lists each document's versions, newest first", async () => {
   assert.deepEqual(m.files, { [cv]: [{ id: two.id, number: 2 }, { id: one.id, number: 1 }] });
   assert.ok(!(other.item in m.files));
   assert.deepEqual([m.cells[`${cv}:${program}`].file, m.cells[`${essay}:${program}`].file], [{ id: two.id, number: 2 }, null]);
+});
+
+test("clean-up removes only files nothing can bring back", async () => {
+  const s = setup();
+  const file = (text) => ({ ext: "txt", size: Buffer.byteLength(text), sha256: sha(text), body: text });
+  const keyOf = (item) => s.all("SELECT key FROM hq_files WHERE item_id = ?", item)[0].key;
+  await put(s, { item: s.id("cv") }, "in use");
+  const used = keyOf(s.id("cv"));
+  await put(s, { item: s.id("essay") }, "deleted 10 days ago");
+  const deleted = keyOf(s.id("essay"));
+  await deleteItem(s.db, OWNER, s.id("essay"));
+  const { item } = await put(s, { title: "Long gone" }, "deleted 200 days ago");
+  const gone = keyOf(item);
+  await deleteItem(s.db, OWNER, item);
+  const recent = await storeFile(s.db, s.bucket, file("an hour ago"));
+  const unfinished = await storeFile(s.db, s.bucket, file("two days ago"));
+  s.raw.exec("UPDATE hq_blobs SET created_at = datetime('now', '-200 days')");
+  s.raw.prepare("UPDATE hq_blobs SET created_at = datetime('now', '-1 hour') WHERE key = ?").run(recent);
+  s.raw.prepare("UPDATE hq_blobs SET created_at = datetime('now', '-2 days') WHERE key = ?").run(unfinished);
+  s.raw.exec("UPDATE hq_history SET at = datetime('now', '-10 days')");
+  s.raw.prepare("UPDATE hq_history SET at = datetime('now', '-200 days') WHERE batch IN (SELECT batch FROM hq_history_rows WHERE instr(COALESCE(before, after), ?) > 0)").run(gone);
+
+  assert.equal(await pruneFiles(s.db, s.bucket), 1); // the change that could bring "Long gone" back is still there
+  assert.deepEqual([...s.bucket.objects.keys()].sort(), [used, deleted, gone, recent].sort());
+  await pruneHistory(s.db, new Date().toISOString().slice(0, 10));
+  assert.equal(await pruneFiles(s.db, s.bucket), 1);
+  assert.deepEqual([...s.bucket.objects.keys()].sort(), [used, deleted, recent].sort());
+  assert.deepEqual(s.all("SELECT key FROM hq_blobs").map((b) => b.key).sort(), [used, deleted, recent].sort());
+  assert.equal(await pruneFiles(s.db, s.bucket), 0);
+
+  await undoChange(s.db, OWNER, s.all("SELECT batch FROM hq_history WHERE summary LIKE '%Essay%' ORDER BY id DESC")[0].batch);
+  assert.equal((await readText(s.db, s.id("essay"), null, 0, 100)).text, "deleted 10 days ago");
+});
+
+test("if storage fails, the row stays for the next run; a run takes at most 100", async () => {
+  const s = setup();
+  for (let i = 0; i < 101; i++) blob(s, `k${i}`);
+  s.raw.exec("UPDATE hq_blobs SET created_at = datetime('now', '-2 days')");
+  const down = { ...s.bucket, delete: async () => { throw new Error("storage is down"); } };
+  await assert.rejects(pruneFiles(s.db, down), /storage is down/);
+  assert.equal(s.all("SELECT * FROM hq_blobs").length, 101);
+  assert.deepEqual([await pruneFiles(s.db, s.bucket), await pruneFiles(s.db, s.bucket)], [100, 1]);
 });
