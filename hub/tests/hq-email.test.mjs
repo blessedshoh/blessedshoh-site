@@ -49,6 +49,12 @@ test("one alert names the item, and links to it", async () => {
   assert.ok(e.html.includes(`https://blessedshoh.dev/admin/hq/items/${id("msc")}`));
 });
 
+test("a line break in a title never reaches the subject", async () => {
+  const { raw, db } = seeded([item("msc", { ...dl("2026-12-07"), type: "program", title: "Example MSc" })]);
+  raw.exec("UPDATE hq_items SET title = 'Example' || char(13, 10) || 'MSc'");
+  assert.equal((await buildEmail(db, FRIDAY)).subject, "HQ · Example MSc closes in 3 days");
+});
+
 test("a quiet weekday sends nothing, even with overdue items", async () => {
   const { db } = seeded([item("late", { ...dl("2026-12-01"), priority: "high" }), item("far", dl("2027-03-01"))]);
   assert.equal(await buildEmail(db, FRIDAY), null);

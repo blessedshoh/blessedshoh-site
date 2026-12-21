@@ -556,7 +556,7 @@ export function toolDefs(db: D1Database, who = "claude-connector"): ToolDef[] {
     tool({
       name: "hq_set_area",
       title: "Update where an area stands",
-      description: "Set an area's status (one plain sentence on where things stand), its mood, or its goal. Refresh the status whenever something in the area changes; HQ shows how old it is. Only the fields given change.",
+      description: "Set an area's status (one plain sentence on where things stand), its mood, or its goal. Refresh the status whenever something in the area changes; HQ shows how old it is, and a mood alone doesn't make an old sentence current. Only the fields given change.",
       input: { area: areaId, status: z.string().min(1).max(300).optional(), mood: z.enum(MOODS).optional(), goal: z.string().max(500).optional() },
       write: true,
       async run(a) {

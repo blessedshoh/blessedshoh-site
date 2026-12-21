@@ -297,7 +297,7 @@ test("an update block can place a new item in an area, but not move an existing 
   - `interface Area { id: string; name: string; position: number; goal: string; status_line: string; mood: Mood; status_at: string | null; archived: number }`
   - `listAreas(db, all = false): Promise<Area[]>` (by position; `all` includes archived)
   - `addArea(db, who, name: string): Promise<string>`: makes the id from the name, adds its notes page. Refuses a taken id, and ids that are HQ addresses: `today, board, calendar, items, documents, files, referees, contacts, firms, import, recent, pages, timeline, me`.
-  - `setArea(db, who, id, patch: { name?: string; goal?: string; status_line?: string; mood?: Mood; archived?: boolean }): Promise<void>`: `status_at` changes only when `status_line` or `mood` is given. Limits: status 300 characters, goal 500, name 60. Career can't be archived.
+  - `setArea(db, who, id, patch: { name?: string; goal?: string; status_line?: string; mood?: Mood; archived?: boolean }): Promise<void>`: `status_at` changes only when `status_line` is given (corrected after the final review: a mood alone made an old sentence look current). Limits: status 300 characters, goal 500, name 60. Career can't be archived.
   - `interface JournalEntry { id: number; day: string; area: string; text: string; milestone: number; item_id: number | null; who: string }`
   - `addJournal(db, who, p: { area: string; text: string; day: string; milestone: boolean; item_id?: number | null }): Promise<number>`: 1 to 2,000 characters; a future day only for a milestone
   - `deleteJournal(db, who, id): Promise<void>`, `listJournal(db, opts: { area?: string; q?: string; limit?: number }): Promise<JournalEntry[]>`

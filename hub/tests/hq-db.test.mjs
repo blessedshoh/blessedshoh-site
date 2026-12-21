@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { boardItems, dashboard, dateEntries, deleteItem, getItem, listItems, saveItem, setStatus } from "../src/lib/hq-db.ts";
-import { filtersFrom, importSql, parseExport } from "../src/lib/hq.ts";
+import { SOURCES, STATUSES, TYPES, filtersFrom, importSql, parseExport } from "../src/lib/hq.ts";
 import { freshDb } from "./d1-shim.mjs";
 
 const TODAY = "2026-12-03";
@@ -159,4 +159,15 @@ test("an edit's line says what changed: status and dates by value, the rest by n
   assert.equal(last(), 'Edited "Analyst": status In progress, no deadline, event 2027-01-05, details, area projects');
   await saveItem(db, "me", id, { ...next, area: undefined, links: ["https://example.com"], unconfirmed: 1 });
   assert.equal(last(), 'Edited "Analyst": links, marked unconfirmed');
+});
+
+test("every filter at once, with a long search, stays within D1's limits", async () => {
+  const { db } = seeded();
+  const all = {
+    sources: [...SOURCES], types: [...TYPES], statuses: [...STATUSES], areas: Array.from({ length: 20 }, (_, i) => (i ? `area-${i}` : "career")),
+    q: "a search that is a good deal longer than the fifty bytes allowed", unconfirmed: false,
+  };
+  assert.deepEqual(await dateEntries(db, all, "2026-01-01", "2027-12-31"), []);
+  assert.deepEqual(await listItems(db, all), []);
+  assert.ok((await dateEntries(db, { ...all, q: "" }, "2026-01-01", "2027-12-31")).length > 0);
 });

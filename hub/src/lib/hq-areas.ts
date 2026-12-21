@@ -3,7 +3,7 @@
 
 import { mustBeArea, upcomingDates, type DateEntry } from "./hq-db.ts";
 import { record } from "./hq-history.ts";
-import { AREA_ID, BOARD_DEFAULT_TYPES, OPEN_STATUSES, addDays, dayMonth, daysBetween, isoDay, likePattern, oneOf, shanghaiDay, todayIn } from "./hq.ts";
+import { AREA_ID, BOARD_DEFAULT_TYPES, OPEN_STATUSES, addDays, containsSql, dayMonth, daysBetween, isoDay, oneOf, shanghaiDay, todayIn } from "./hq.ts";
 import { Invalid } from "./validate.ts";
 
 export const MOODS = ["good", "steady", "stuck", "waiting", "unset"] as const;
@@ -17,7 +17,7 @@ export interface Area {
   /** Where things stand, in a sentence. */
   status_line: string;
   mood: Mood;
-  /** When the status or mood was last set, in UTC. */
+  /** When the status sentence was last set, in UTC. */
   status_at: string | null;
   archived: number;
 }
@@ -60,7 +60,7 @@ export interface AreaPatch {
   archived?: boolean;
 }
 
-/** Changes the fields given. Setting the status or the mood dates the status. */
+/** Changes the fields given. Only a new sentence dates the status: a mood alone would make an old one look current. */
 export async function setArea(db: D1Database, who: string, id: string, patch: AreaPatch): Promise<void> {
   const now = await db.prepare("SELECT * FROM hq_areas WHERE id = ?").bind(id).first<Area>();
   if (!now) throw new Invalid(`There is no area "${id}" in HQ.`);
@@ -91,7 +91,7 @@ export async function setArea(db: D1Database, who: string, id: string, patch: Ar
   }
   const cols = Object.keys(set);
   if (cols.length === 0) throw new Invalid("Nothing to change: give a status, a mood or a goal.");
-  const dated = patch.status_line !== undefined || patch.mood !== undefined ? ", status_at = datetime('now')" : "";
+  const dated = patch.status_line !== undefined ? ", status_at = datetime('now')" : "";
   await record(db, who, `${now.name}: ${did.join(", ")}`, [
     db.prepare(`UPDATE hq_areas SET ${cols.map((c) => `${c} = ?`).join(", ")}${dated} WHERE id = ?`).bind(...cols.map((c) => set[c]), id),
     ...(set.name ? [db.prepare("UPDATE hq_pages SET title = ? WHERE slug = ?").bind(`${set.name} notes`, id)] : []),
@@ -152,8 +152,8 @@ export async function listJournal(db: D1Database, opts: { area?: string; q?: str
     binds.push(opts.area);
   }
   if (opts.q) {
-    where.push("text LIKE ? ESCAPE '\\'");
-    binds.push(likePattern(opts.q));
+    where.push(containsSql("text"));
+    binds.push(opts.q);
   }
   const { results } = await db
     .prepare(`SELECT id, day, area, text, milestone, item_id, who FROM hq_journal WHERE ${where.join(" AND ")} ORDER BY day DESC, id DESC LIMIT ?`)

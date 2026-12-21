@@ -2,7 +2,7 @@
 // sides edit. An edit names the version it read, so two edits can't overwrite each other.
 
 import { record } from "./hq-history.ts";
-import { likePattern } from "./hq.ts";
+import { containsSql } from "./hq.ts";
 import { Invalid } from "./validate.ts";
 
 export interface Page {
@@ -23,8 +23,7 @@ export async function getPage(db: D1Database, slug: string): Promise<Page | null
 }
 
 export async function searchPages(db: D1Database, q: string): Promise<Page[]> {
-  const like = likePattern(q);
-  const { results } = await db.prepare("SELECT * FROM hq_pages WHERE body LIKE ?1 ESCAPE '\\' OR title LIKE ?1 ESCAPE '\\' ORDER BY slug").bind(like).all<Page>();
+  const { results } = await db.prepare(`SELECT * FROM hq_pages WHERE ${containsSql("body", "title")} ORDER BY slug`).bind(q).all<Page>();
   return results;
 }
 

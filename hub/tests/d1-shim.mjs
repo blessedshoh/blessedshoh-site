@@ -8,12 +8,21 @@ import { HISTORY_TABLES } from "../src/lib/hq-history.ts";
 
 const MIGRATIONS = new URL("../migrations/", import.meta.url);
 
+/** D1's own limits, which plain SQLite doesn't have: 100 bound values, and 50 bytes in a LIKE pattern. */
+function withinLimits(sql, args) {
+  if (args.length > 100) throw new Error(`D1: too many bound values (${args.length})`);
+  if (/\bLIKE\s*\?/i.test(sql) && args.some((a) => typeof a === "string" && a.startsWith("%") && Buffer.byteLength(a) > 50)) throw new Error("D1: LIKE pattern too long");
+}
+
 export function d1(raw) {
   const returnsRows = (sql) => /^\s*(SELECT|WITH)\b/i.test(sql) || /\bRETURNING\b/i.test(sql);
   const statement = (sql, args = []) => ({
     sql,
     args,
-    bind: (...values) => statement(sql, values),
+    bind: (...values) => {
+      withinLimits(sql, values);
+      return statement(sql, values);
+    },
     all: async () => ({ results: raw.prepare(sql).all(...args) }),
     first: async () => raw.prepare(sql).get(...args) ?? null,
     run: async () => ({ meta: raw.prepare(sql).run(...args) }),

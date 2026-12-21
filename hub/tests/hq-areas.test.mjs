@@ -238,3 +238,20 @@ test("the next 30 days covers every area, and leaves out closed items and contac
 test("ages read as a person would say them", () => {
   assert.deepEqual([0, 1, 13, 14, 30, 59, 60, 365].map(ago), ["today", "yesterday", "13 days ago", "2 weeks ago", "4 weeks ago", "8 weeks ago", "2 months ago", "12 months ago"]);
 });
+
+test("a mood alone never makes an old sentence look current", async () => {
+  const s = setup();
+  await setArea(s.db, CHAT, "health", { status_line: "Fine", mood: "good" });
+  s.raw.exec("UPDATE hq_areas SET status_at = '2026-10-01 00:00:00' WHERE id = 'health'");
+  await setArea(s.db, CHAT, "health", { mood: "waiting" });
+  const h = (await areaCards(s.db, "2026-12-22")).find((a) => a.id === "health");
+  assert.deepEqual([h.mood, h.status_at, h.old], ["waiting", "2026-10-01 00:00:00", true]);
+});
+
+test("a journal search takes a long sentence", async () => {
+  const s = setup();
+  const long = "A sentence that is a good deal longer than fifty bytes, with 100% and an_underscore";
+  await addJournal(s.db, OWNER, { area: "health", text: `Start. ${long}. End.`, day: "2026-12-01", milestone: false }, "2026-12-22");
+  assert.equal((await listJournal(s.db, { q: long.toUpperCase() })).length, 1);
+  assert.equal((await listJournal(s.db, { q: "100_" })).length, 0);
+});

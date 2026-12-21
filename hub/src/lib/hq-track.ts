@@ -171,6 +171,9 @@ export type LetterPatch = Partial<{ status: LetterStatus; due: string | null; re
 const LETTER_FIELDS = ["status", "due", "requested_on", "reminded_on", "submitted_on", "note"] as const;
 
 /** Creates networking state for a contact that has none yet (a no-op otherwise). */
+/** Always later than the row's last one, even within a second, so undo can tell that something was saved since. */
+const CONTACT_TOUCHED = "updated_at = MAX(datetime('now'), datetime(updated_at, '+1 second'))";
+
 export const ensureContact = (db: D1Database, itemId: number) =>
   db.prepare(`INSERT OR IGNORE INTO hq_contacts (item_id, stage) SELECT i.id, ${DEFAULT_STAGE("i")} FROM hq_items i WHERE i.id = ? AND i.type = 'contact'`).bind(itemId);
 
@@ -223,7 +226,7 @@ export async function markReferee(db: D1Database, who: string, itemId: number, o
   const it = await mustBe(db, itemId, ["contact"], "a contact");
   await record(db, who, `${on ? "Marked" : "Unmarked"} "${it.title}" as a referee`, [
     ensureContact(db, itemId),
-    db.prepare("UPDATE hq_contacts SET is_referee = ?, updated_at = datetime('now') WHERE item_id = ?").bind(on ? 1 : 0, itemId),
+    db.prepare(`UPDATE hq_contacts SET is_referee = ?, ${CONTACT_TOUCHED} WHERE item_id = ?`).bind(on ? 1 : 0, itemId),
   ]);
 }
 
@@ -315,7 +318,7 @@ async function mustBeContact(db: D1Database, itemId: number): Promise<ContactRow
 }
 
 export const writeState = (db: D1Database, itemId: number, s: ContactState) =>
-  db.prepare("UPDATE hq_contacts SET stage = ?, follow_up = ?, follow_ups_sent = ?, updated_at = datetime('now') WHERE item_id = ?").bind(s.stage, s.follow_up, s.follow_ups_sent, itemId);
+  db.prepare(`UPDATE hq_contacts SET stage = ?, follow_up = ?, follow_ups_sent = ?, ${CONTACT_TOUCHED} WHERE item_id = ?`).bind(s.stage, s.follow_up, s.follow_ups_sent, itemId);
 
 export const touchStatement = (db: D1Database, itemId: number, t: { day: string; channel: Channel; direction: "out" | "in"; summary: string }) =>
   db.prepare("INSERT INTO hq_touches (item_id, day, channel, direction, summary) VALUES (?, ?, ?, ?, ?)").bind(itemId, t.day, t.channel, t.direction, t.summary.slice(0, 1000));
@@ -343,7 +346,7 @@ export async function saveContactInfo(db: D1Database, who: string, itemId: numbe
   const now = await mustBeContact(db, itemId);
   await record(db, who, `Updated contact details for "${now.title}"`, [
     ensureContact(db, itemId),
-    db.prepare("UPDATE hq_contacts SET email = ?, linkedin = ?, connection = ?, updated_at = datetime('now') WHERE item_id = ?").bind(p.email, p.linkedin, p.connection, itemId),
+    db.prepare(`UPDATE hq_contacts SET email = ?, linkedin = ?, connection = ?, ${CONTACT_TOUCHED} WHERE item_id = ?`).bind(p.email, p.linkedin, p.connection, itemId),
   ]);
 }
 

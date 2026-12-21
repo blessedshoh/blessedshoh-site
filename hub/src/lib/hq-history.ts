@@ -186,7 +186,9 @@ const keyOf = (table: string, row: Row) => HISTORY_TABLES[table].key.map((k) => 
 const keyMatch = (table: string, alias: string) => HISTORY_TABLES[table].key.map((c, i) => `${alias}.${c} = json_extract(k.value, '$[${i}]')`).join(" AND ");
 
 const differing = (table: string, a: Row, b: Row) => HISTORY_TABLES[table].columns.filter((c) => !BOOKKEEPING.has(c) && a[c] !== b[c]);
-const changedSince = (c: RowChange) => (c.after === null || c.now === null ? c.after !== c.now : differing(c.table, c.after, c.now).length > 0);
+/** A message can be logged for a contact without changing its stage; only its time then shows it. */
+const loggedSince = (c: RowChange) => c.table === "hq_contacts" && c.after !== null && c.now !== null && c.after.updated_at !== c.now.updated_at;
+const changedSince = (c: RowChange) => (c.after === null || c.now === null ? c.after !== c.now : differing(c.table, c.after, c.now).length > 0 || loggedSince(c));
 
 /** What a change did to each row, first before to last after, with the row as it is now. */
 async function rowChanges(db: D1Database, batch: string): Promise<RowChange[]> {
@@ -240,18 +242,40 @@ export async function changeConflicts(db: D1Database, batch: string): Promise<Co
       c.after === null || c.now === null
         ? [{ name: "record", saved: c.after ? "there" : "removed", now: c.now ? "there" : "removed" }]
         : differing(c.table, c.after, c.now).map((name) => ({ name, saved: String(c.after![name] ?? ""), now: String(c.now![name] ?? "") }));
+    if (fields.length === 0) fields.push({ name: "contact log", saved: "nothing later", now: "something was logged since" });
     return { table: c.table, title, fields };
   });
 }
 
-/** Columns that point at an item or an area. Deleting either would take or orphan these rows. */
-const POINTERS: Record<string, [table: string, column: string][]> = {
-  hq_items: [
-    ["hq_contacts", "item_id"], ["hq_touches", "item_id"], ["hq_letters", "referee_id"], ["hq_letters", "app_id"],
-    ["hq_requirements", "doc_id"], ["hq_requirements", "app_id"], ["hq_links", "from_item"], ["hq_links", "to_item"], ["hq_journal", "item_id"],
-  ],
-  hq_areas: [["hq_items", "area"], ["hq_pages", "area"], ["hq_journal", "area"]],
-};
+const added = (c: RowChange) => c.before === null;
+/** What depends on a record this change added (or, for a referee, on the flag it set). Undoing would take or orphan these rows. */
+const POINTERS: { parent: string; when: (c: RowChange) => boolean; children: [table: string, column: string][] }[] = [
+  {
+    parent: "hq_items",
+    when: added,
+    children: [
+      ["hq_contacts", "item_id"], ["hq_touches", "item_id"], ["hq_letters", "referee_id"], ["hq_letters", "app_id"],
+      ["hq_requirements", "doc_id"], ["hq_requirements", "app_id"], ["hq_links", "from_item"], ["hq_links", "to_item"], ["hq_journal", "item_id"],
+    ],
+  },
+  { parent: "hq_areas", when: added, children: [["hq_items", "area"], ["hq_pages", "area"], ["hq_journal", "area"]] },
+  { parent: "hq_contacts", when: added, children: [["hq_touches", "item_id"]] },
+  { parent: "hq_contacts", when: (c) => c.after?.is_referee === 1 && c.before?.is_referee !== 1, children: [["hq_letters", "referee_id"]] },
+];
+
+/** The entries whose undone mark flips when `batch` is undone: it, the one it had undone, and so on back. */
+async function undoChain(db: D1Database, batch: string): Promise<string[]> {
+  const { results } = await db
+    .prepare(
+      `WITH RECURSIVE chain (n, batch, undoes) AS (
+         SELECT 0, batch, undoes FROM hq_history WHERE batch = ?
+         UNION ALL SELECT n + 1, h.batch, h.undoes FROM chain JOIN hq_history h ON h.batch = chain.undoes
+       ) SELECT batch FROM chain ORDER BY n`,
+    )
+    .bind(batch)
+    .all<{ batch: string }>();
+  return results.map((r) => r.batch);
+}
 
 /**
  * Puts back what a change replaced. Refused when a record changed again since, or when
@@ -266,9 +290,9 @@ export async function undoChange(db: D1Database, who: string, batch: string): Pr
   if (changes.some(changedSince)) throw new Invalid("This changed again since, so it can't be undone here. Both versions are shown under the change.");
 
   const mine = new Set(changes.map((c) => idOf(c.table, c.key)));
-  const pointers = Object.entries(POINTERS).flatMap(([parent, list]) => {
-    const keys = changes.filter((c) => c.table === parent && c.before === null).map((c) => c.key[0]);
-    return keys.length === 0 ? [] : list.map(([table, column]) => ({ table, sql: `SELECT * FROM ${table} WHERE ${column} IN (SELECT value FROM json_each(?))`, keys }));
+  const pointers = POINTERS.flatMap(({ parent, when, children }) => {
+    const keys = changes.filter((c) => c.table === parent && when(c)).map((c) => c.key[0]);
+    return keys.length === 0 ? [] : children.map(([table, column]) => ({ table, sql: `SELECT * FROM ${table} WHERE ${column} IN (SELECT value FROM json_each(?))`, keys }));
   });
   if (pointers.length > 0) {
     const found = await db.batch<Row>(pointers.map((p) => db.prepare(p.sql).bind(JSON.stringify(p.keys))));
@@ -299,8 +323,17 @@ export async function undoChange(db: D1Database, who: string, batch: string): Pr
     const keys = changes.filter((c) => c.table === table && c.before === null).map((c) => c.key);
     return keys.length === 0 ? [] : [db.prepare(`DELETE FROM ${table} WHERE EXISTS (SELECT 1 FROM json_each(?) k WHERE ${keyMatch(table, table)})`).bind(JSON.stringify(keys))];
   });
+  // Undoing an undo puts the change back, so that change no longer counts as undone.
+  const chain = await undoChain(db, batch);
+  const marks = [0, 1].map((side) =>
+    db
+      .prepare(`UPDATE hq_history SET undone_at = ${side === 0 ? "datetime('now')" : "NULL"} WHERE batch IN (SELECT value FROM json_each(?))`)
+      .bind(JSON.stringify(chain.filter((_, i) => i % 2 === side))),
+  );
+  const own = crypto.randomUUID();
+  const summary = entry.summary.startsWith("Undid: ") ? entry.summary.replace("Undid: ", "Put back: ") : `Undid: ${entry.summary.replace(/^Put back: /, "")}`;
   try {
-    await record(db, who, `Undid: ${entry.summary}`, [...restore, ...remove, db.prepare("UPDATE hq_history SET undone_at = datetime('now') WHERE batch = ?").bind(batch)]);
+    await record(db, who, summary, [...restore, ...remove, ...marks, db.prepare("UPDATE hq_history SET undoes = ? WHERE batch = ?").bind(batch, own)], { batch: own });
   } catch (error) {
     if (/constraint failed/i.test(String((error as Error).message))) {
       throw new Invalid("This can't be put back: something it belongs to is gone, or it has been added again since.");

@@ -355,3 +355,73 @@ test("history older than 180 days is pruned with its rows; 180 days exactly stay
   assert.deepEqual(s.all("SELECT batch FROM hq_history ORDER BY id").map((r) => r.batch), batches.slice(1));
   assert.deepEqual([...new Set(s.all("SELECT batch FROM hq_history_rows ORDER BY id").map((r) => r.batch))], batches.slice(1));
 });
+
+// Two saves on one contact in the same second must still be told apart.
+const contact = (s, id) => s.all("SELECT stage, follow_up, is_referee FROM hq_contacts WHERE item_id = ?", id)[0];
+const refusedAndUnchanged = async (s, batch) => {
+  const before = dumpHq(s.raw);
+  await assert.rejects(undoChange(s.db, OWNER, batch), Invalid);
+  assert.deepEqual(dumpHq(s.raw), before);
+};
+
+test("a reply can't be undone once a later one was logged, even in the same stage", async () => {
+  const s = setup();
+  const jane = s.id("jane");
+  const reply = { ...touch, direction: "in", summary: "Yes" };
+  await logTouch(s.db, OWNER, jane, touch);
+  const written = dumpHq(s.raw);
+  await logTouch(s.db, CHAT, jane, reply);
+  const first = lastBatch(s);
+  await logTouch(s.db, OWNER, jane, { ...reply, summary: "And another" });
+  const second = lastBatch(s);
+  await refusedAndUnchanged(s, first);
+  assert.equal(contact(s, jane).stage, "replied");
+  assert.deepEqual((await changeConflicts(s.db, first)).map((c) => c.fields), [[{ name: "contact log", saved: "nothing later", now: "something was logged since" }]]);
+  // Newest first still works.
+  await undoChange(s.db, OWNER, second);
+  await undoChange(s.db, OWNER, first);
+  assert.deepEqual(dumpHq(s.raw), written);
+});
+
+test("undoing the first touch or letter never takes a contact's row from a later one", async () => {
+  const s = setup();
+  const jane = s.id("jane");
+  s.raw.exec("DELETE FROM hq_contacts");
+  await logTouch(s.db, CHAT, jane, { ...touch, direction: "in" });
+  const touched = lastBatch(s);
+  await logTouch(s.db, OWNER, jane, { ...touch, direction: "in" });
+  await refusedAndUnchanged(s, touched);
+
+  s.raw.exec("DELETE FROM hq_touches; DELETE FROM hq_contacts");
+  await saveLetter(s.db, CHAT, jane, s.id("program"), { status: "agreed" });
+  const created = lastBatch(s);
+  await saveLetter(s.db, OWNER, jane, s.id("app"), { status: "agreed" });
+  await refusedAndUnchanged(s, created);
+  assert.equal(contact(s, jane).is_referee, 1);
+});
+
+test("a referee keeps the flag while another letter needs it", async () => {
+  const s = setup();
+  const jane = s.id("jane");
+  await saveLetter(s.db, CHAT, jane, s.id("program"), { status: "agreed" }); // the contact row was already there
+  const first = lastBatch(s);
+  await saveLetter(s.db, OWNER, jane, s.id("app"), { status: "agreed" });
+  await refusedAndUnchanged(s, first);
+});
+
+test("undoing an undo puts the change back, and it no longer counts as undone", async () => {
+  const s = setup();
+  const undone = (batch) => s.all("SELECT undone_at FROM hq_history WHERE batch = ?", batch)[0].undone_at !== null;
+  await setStatus(s.db, CHAT, s.id("app"), "submitted");
+  const edit = lastBatch(s);
+  await undoChange(s.db, OWNER, edit);
+  const undo = lastBatch(s);
+  await undoChange(s.db, OWNER, undo);
+  const redo = lastBatch(s);
+  assert.equal(s.all("SELECT status FROM hq_items WHERE ext_id = 'app'")[0].status, "submitted");
+  assert.deepEqual([edit, undo, redo].map(undone), [false, true, false]);
+  assert.match(s.all("SELECT summary FROM hq_history WHERE batch = ?", redo)[0].summary, /^Put back: Moved "Analyst"/);
+  await undoChange(s.db, OWNER, redo);
+  assert.equal(s.all("SELECT status FROM hq_items WHERE ext_id = 'app'")[0].status, "in_progress");
+  assert.deepEqual([edit, undo, redo].map(undone), [true, false, true]);
+});

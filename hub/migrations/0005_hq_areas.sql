@@ -8,7 +8,7 @@ CREATE TABLE hq_areas (
   goal TEXT NOT NULL DEFAULT '',
   status_line TEXT NOT NULL DEFAULT '',
   mood TEXT NOT NULL DEFAULT 'unset' CHECK (mood IN ('good', 'steady', 'stuck', 'waiting', 'unset')),
-  status_at TEXT,                          -- when status_line or mood was last set (UTC)
+  status_at TEXT,                          -- when status_line was last set (UTC)
   archived INTEGER NOT NULL DEFAULT 0 CHECK (archived IN (0, 1))
 );
 
@@ -48,7 +48,8 @@ CREATE TABLE hq_history (
   via TEXT NOT NULL CHECK (via IN ('chat', 'sweep', 'site')),
   area TEXT,
   summary TEXT NOT NULL,
-  undone_at TEXT
+  undone_at TEXT,
+  undoes TEXT                              -- the batch this entry undid, if it is an undo
 );
 CREATE INDEX hq_history_at ON hq_history (at);
 

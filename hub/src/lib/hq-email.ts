@@ -103,7 +103,7 @@ export async function buildEmail(db: D1Database, today: string, opts: { weekly?:
   if (!weekly && alerts.length === 0) return null;
   const sections: Section[] = [...(alerts.length > 0 ? [{ title: "Closing soon", lines: alerts }] : []), ...(weekly ? await weeklySections(db, today) : [])];
   const subject = weekly ? `your week · ${dayMonth(today, today)}` : alerts.length === 1 ? alerts[0].text : `${alerts.length} deadlines close soon`;
-  return { kind: weekly ? "weekly" : "alert", subject: `HQ · ${subject}`, text: asText(sections), html: asHtml(sections), alerts: alerts.length };
+  return { kind: weekly ? "weekly" : "alert", subject: `HQ · ${subject}`.replace(/\s+/g, " "), text: asText(sections), html: asHtml(sections), alerts: alerts.length };
 }
 
 // --- sending ------------------------------------------------------------------------------

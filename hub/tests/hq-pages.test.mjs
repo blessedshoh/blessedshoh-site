@@ -63,3 +63,10 @@ test("notes render safely", () => {
   assert.equal(renderNotes("one\ntwo\r\n\r\n[site](https://example.com/?a=1&b=2)"), '<p>one<br>two</p><p><a href="https://example.com/?a=1&amp;b=2" rel="noopener noreferrer">site</a></p>');
   assert.equal(renderNotes("  \n"), "");
 });
+
+test("a page search takes a long sentence, in any alphabet", async () => {
+  const { db } = freshDb();
+  const long = "这是一个比五十个字节更长的中文句子，用来测试搜索。";
+  await savePage(db, "owner@example.com", "health", 1, `Before ${long} after`);
+  assert.deepEqual((await searchPages(db, long)).map((p) => p.slug), ["health"]);
+});

@@ -471,8 +471,8 @@ export function filterQuery(f: Filters, extra: Record<string, string> = {}): str
   return s ? `?${s}` : "";
 }
 
-/** "contains q" for LIKE ? ESCAPE '\\'. */
-export const likePattern = (q: string) => `%${q.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+/** SQL for "one of these columns contains the bound text", ignoring case. Not LIKE: D1 refuses a pattern over 50 bytes. */
+export const containsSql = (...columns: string[]) => `EXISTS (SELECT 1 FROM (SELECT lower(?) AS q) WHERE ${columns.map((c) => `instr(lower(${c}), q) > 0`).join(" OR ")})`;
 
 /** A SQL WHERE clause (always valid, "1 = 1" when empty) and its bind values. */
 export function filterWhere(f: Filters, alias = ""): { sql: string; binds: (string | number)[] } {
@@ -481,8 +481,9 @@ export function filterWhere(f: Filters, alias = ""): { sql: string; binds: (stri
   const binds: (string | number)[] = [];
   const inList = (name: string, values: readonly string[]) => {
     if (values.length === 0) return;
-    parts.push(`${col(name)} IN (${values.map(() => "?").join(", ")})`);
-    binds.push(...values);
+    // One bound value for the whole list: D1 allows 100 in a statement.
+    parts.push(`${col(name)} IN (SELECT value FROM json_each(?))`);
+    binds.push(JSON.stringify(values));
   };
   inList("source", f.sources);
   inList("type", f.types);
@@ -490,9 +491,8 @@ export function filterWhere(f: Filters, alias = ""): { sql: string; binds: (stri
   inList("area", f.areas ?? []);
   if (f.unconfirmed) parts.push(`${col("unconfirmed")} = 1`);
   if (f.q) {
-    parts.push(`(${col("title")} LIKE ? ESCAPE '\\' OR ${col("organization")} LIKE ? ESCAPE '\\' OR ${col("details")} LIKE ? ESCAPE '\\' OR ${col("next_action")} LIKE ? ESCAPE '\\')`);
-    const like = likePattern(f.q);
-    binds.push(like, like, like, like);
+    parts.push(containsSql(col("title"), col("organization"), col("details"), col("next_action")));
+    binds.push(f.q);
   }
   return { sql: parts.length > 0 ? parts.join(" AND ") : "1 = 1", binds };
 }
