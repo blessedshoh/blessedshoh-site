@@ -1,0 +1,97 @@
+---
+// One area of life: where it stands, its open items, people, notes and journal. Career has its
+// own page; an address that is no area, or an archived one, goes to the front page.
+import "../../../styles/hq.css";
+import { env } from "cloudflare:workers";
+import HqAreaHead from "../../../components/HqAreaHead.astro";
+import HqAreaLog from "../../../components/HqAreaLog.astro";
+import HqNav from "../../../components/HqNav.astro";
+import Admin from "../../../layouts/Admin.astro";
+import { areaCards } from "../../../lib/hq-areas.ts";
+import { listItems } from "../../../lib/hq-db.ts";
+import { areaAction } from "../../../lib/hq-forms.ts";
+import { contactList } from "../../../lib/hq-track.ts";
+import { OPEN_STATUSES, STATUS_LABELS, TYPES, TYPE_LABELS, countdown, dayMonth, daysBetween, filtersFrom, todayIn, type ItemType } from "../../../lib/hq.ts";
+import { Invalid } from "../../../lib/validate.ts";
+
+const today = todayIn();
+const id = Astro.params.area!;
+if (!(await areaCards(env.DB, today)).some((a) => a.id === id)) return Astro.redirect("/admin/hq");
+
+let problem: string | null = null;
+let typed: FormData | null = null;
+if (Astro.request.method === "POST") {
+  typed = await Astro.request.formData();
+  try {
+    if (await areaAction(env.DB, Astro.locals.admin ?? "", id, typed)) return Astro.redirect(`/admin/hq/${id}?done=1`, 303);
+    throw new Invalid("Unknown action.");
+  } catch (error) {
+    if (!(error instanceof Invalid)) throw error;
+    problem = error.message;
+  }
+}
+
+const none = filtersFrom(new URLSearchParams());
+const everyone = id === "people"; // People lists every contact, whichever area they belong to
+const [cards, items, contacts] = await Promise.all([
+  areaCards(env.DB, today),
+  listItems(env.DB, { ...none, areas: [id], types: TYPES.filter((t) => t !== "contact"), statuses: [...OPEN_STATUSES] }),
+  contactList(env.DB, { f: { ...none, areas: everyone ? undefined : [id] } }),
+]);
+const area = cards.find((a) => a.id === id)!;
+// The person spoken to most recently first; people never spoken to at the end, by name.
+const people = contacts.sort((a, b) => (b.last_touch ?? "").localeCompare(a.last_touch ?? "") || a.title.localeCompare(b.title));
+const SHOWN = 30;
+const groups = [people.slice(0, SHOWN), people.slice(SHOWN)];
+const dueClass = (day: string) => (daysBetween(today, day) < 0 ? "late" : daysBetween(today, day) <= 7 ? "soon" : "");
+---
+
+<Admin title={`HQ · ${area.name}`} notice={!problem && Astro.url.searchParams.has("done") ? "Saved." : null} problem={problem}>
+  <HqNav current={id} filters={none} bar={false} />
+  <HqAreaHead area={area} today={today} typed={typed} />
+
+  <section class="panel" id="items">
+    <h2>Open items</h2>
+    {items.length === 0 && <p class="empty">No open items. <a href={`/admin/hq/items/new?area=${id}`}>Add one</a></p>}
+    <ul class="hq-list">
+      {items.map((it) => (
+        <li>
+          <a class="title" href={`/admin/hq/items/${it.id}`}><span class={`hq-prio ${it.priority}`} />{it.title}</a>
+          {it.deadline ? <span class={`side hq-due ${dueClass(it.deadline)}`}>{countdown(today, it.deadline)}</span> : <span />}
+          <span class="sub">{TYPE_LABELS[it.type as ItemType]} · {STATUS_LABELS[it.status]}{it.organization && ` · ${it.organization}`}{it.next_action && ` · Next: ${it.next_action}`}</span>
+        </li>
+      ))}
+    </ul>
+    <p class="help"><a href={`/admin/hq/items?area=${id}`}>All items in this area &rarr;</a></p>
+  </section>
+
+  {(everyone || people.length > 0) && (
+    <section class="panel" id="people">
+      <h2>People{people.length > 0 && ` · ${people.length}`}</h2>
+      {people.length === 0 && <p class="empty">No contacts yet.</p>}
+      {groups.filter((g) => g.length > 0).map((group, i) => {
+        const rows = (
+          <ul class="hq-list">
+            {group.map((p) => (
+              <li>
+                <a class="title" href={`/admin/hq/items/${p.id}`}>{p.title}</a>
+                <span class="side hq-due">{p.last_touch ? `last spoke ${dayMonth(p.last_touch, today)}` : "no contact logged"}</span>
+                {(p.organization || p.connection) && <span class="sub">{[p.organization, p.connection].filter(Boolean).join(" · ")}</span>}
+              </li>
+            ))}
+          </ul>
+        );
+        return i === 0 ? rows : <details><summary class="k">{group.length} more</summary>{rows}</details>;
+      })}
+    </section>
+  )}
+
+  <HqAreaLog area={area} today={today} typed={typed} />
+</Admin>
+
+<style>
+  summary {
+    cursor: pointer;
+    margin-top: 12px;
+  }
+</style>

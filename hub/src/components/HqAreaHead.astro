@@ -1,0 +1,78 @@
+---
+// The top of an area's page: its goal, where it stands and how old that is, and a form to change
+// them. The front page hides an old status; here it is shown in full with its date.
+import { MOODS, type AreaCard } from "../lib/hq-areas.ts";
+import { ago, formatDay, shanghaiDay } from "../lib/hq.ts";
+
+interface Props {
+  area: AreaCard;
+  today: string;
+  /** What was typed, when saving it was refused. */
+  typed?: FormData | null;
+}
+
+const { area, typed = null } = Astro.props;
+const mine = typed?.get("action") === "area" ? typed : null;
+const value = (key: "goal" | "status_line" | "mood") => String(mine?.get(key) ?? area[key]);
+---
+
+<section class="panel head">
+  <p class="status">
+    <span class={`hq-mood ${area.old ? "none" : area.mood}`}>{area.old ? "no recent status" : area.mood === "unset" ? "" : area.mood}</span>
+    {area.status_line && <span class:list={["line", { old: area.old }]}>{area.status_line}</span>}
+    {area.status_at && <span class="when">set {ago(area.ageDays ?? 0)}, {formatDay(shanghaiDay(area.status_at))}</span>}
+  </p>
+  <p class="goal"><span class="k">Goal</span> {area.goal || <span class="none">not set yet</span>}</p>
+  <p class="facts">{area.facts}</p>
+  <details open={mine !== null}>
+    <summary class="k">Change goal or status</summary>
+    <form method="post">
+      <input type="hidden" name="action" value="area" />
+      <label class="row"><span>Status, in one sentence</span><input class="field" name="status_line" value={value("status_line")} maxlength="300" /></label>
+      <label class="row"><span>Goal</span><input class="field" name="goal" value={value("goal")} maxlength="500" /></label>
+      <label class="row"><span>Mood</span>
+        <select class="field" name="mood">{MOODS.map((m) => <option value={m} selected={m === value("mood")}>{m === "unset" ? "not set" : m}</option>)}</select>
+      </label>
+      <button class="btn solid" type="submit">Save</button>
+    </form>
+  </details>
+</section>
+
+<style>
+  .head {
+    margin-bottom: 22px;
+  }
+  p {
+    margin: 0 0 8px;
+    overflow-wrap: anywhere;
+  }
+  .status {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 4px 14px;
+    font-size: 17px;
+  }
+  .line.old,
+  .none {
+    color: var(--muted);
+  }
+  .when {
+    font: 500 12px/1.6 var(--mono);
+    color: var(--muted);
+  }
+  .goal .k {
+    margin-right: 6px;
+  }
+  .facts {
+    font-size: 13.5px;
+    color: var(--soft);
+  }
+  summary {
+    cursor: pointer;
+  }
+  form {
+    margin-top: 14px;
+    max-width: 620px;
+  }
+</style>

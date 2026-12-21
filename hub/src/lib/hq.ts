@@ -157,6 +157,10 @@ export function stageChange(s: ContactState, stage: Stage): ContactState {
   return { ...s, stage, follow_up: stage === "sent" || stage === "replied" ? s.follow_up : null };
 }
 
+/** A number of days back, as a person would say it. */
+export const ago = (days: number): string =>
+  days === 0 ? "today" : days === 1 ? "yesterday" : days < 14 ? `${days} days ago` : days < 60 ? `${Math.round(days / 7)} weeks ago` : `${Math.round(days / 30)} months ago`;
+
 /** A record as stored: the export's fields, checked and tidied. */
 export interface ItemInput {
   type: ItemType;

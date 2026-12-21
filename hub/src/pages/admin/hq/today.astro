@@ -4,6 +4,7 @@ import "../../../styles/hq.css";
 import { env } from "cloudflare:workers";
 import HqNav from "../../../components/HqNav.astro";
 import Admin from "../../../layouts/Admin.astro";
+import { setStatus } from "../../../lib/hq-db.ts";
 import { SECTIONS, buildDigest, type DigestEntry } from "../../../lib/hq-digest.ts";
 import { lastEmail, sendHqEmail } from "../../../lib/hq-email.ts";
 import { logTouch, setStage } from "../../../lib/hq-track.ts";
@@ -29,9 +30,10 @@ if (Astro.request.method === "POST") {
       const result = await sendHqEmail(env, today, { manual: true });
       return Astro.redirect(`/admin/hq/today?sent=${result}`, 303);
     }
-    if (!Number.isInteger(id) || id <= 0) throw new Invalid("That contact could not be found.");
+    if (!Number.isInteger(id) || id <= 0) throw new Invalid("That item could not be found.");
     if (action === "no-reply") await setStage(env.DB, who, id, "no_reply");
     else if (action === "followed-up") await logTouch(env.DB, who, id, { day: today, channel: "email", direction: "out", summary: "Follow-up" });
+    else if (action === "done" || action === "dropped") await setStatus(env.DB, who, id, action);
     else throw new Invalid("Unknown action.");
     return Astro.redirect("/admin/hq/today?done=1", 303);
   } catch (error) {
@@ -42,7 +44,9 @@ if (Astro.request.method === "POST") {
 
 const d = await buildDigest(env.DB, today);
 const last = await lastEmail(env.DB);
-const total = SECTIONS.reduce((n, [key]) => n + d[key].length, 0);
+// Items long past their deadline are folded away at the end and don't count.
+const sections = SECTIONS.filter(([key]) => key !== "outOfDate" && d[key].length > 0);
+const total = sections.reduce((n, [key]) => n + d[key].length, 0);
 const sentParam = Astro.url.searchParams.get("sent");
 const notice = sentParam ? (SENT[sentParam] ?? null) : Astro.url.searchParams.get("done") ? "Saved." : null;
 if (sentParam === "not-configured") problem = SENT["not-configured"];
@@ -72,7 +76,7 @@ const late = (e: DigestEntry) => e.day !== null && e.day < today;
 
   {total === 0 && <p class="empty">Nothing is overdue, due soon or waiting on you.</p>}
 
-  {SECTIONS.filter(([key]) => d[key].length > 0).map(([key, label]) => (
+  {sections.map(([key, label]) => (
     <section class="panel" id={key}>
       <h2>{label} <span class="num">{d[key].length}</span></h2>
       <p class="help">{HINTS[key] ?? ""}</p>
@@ -103,6 +107,31 @@ const late = (e: DigestEntry) => e.day !== null && e.day < today;
       </ul>
     </section>
   ))}
+
+  {d.outOfDate.length > 0 && (
+    <details class="panel old" id="outOfDate">
+      <summary class="k">Probably out of date ({d.outOfDate.length})</summary>
+      <p class="help">Still open, with a deadline more than 30 days ago. Mark each one done or dropped; Recent can undo it.</p>
+      <ul class="hq-list">
+        {d.outOfDate.map((e) => (
+          <li>
+            <a class="title" href={e.href}>{e.title}</a>
+            <span class="side hq-due">{e.note}</span>
+            <span class="sub">
+              {e.organization}
+              {(["done", "dropped"] as const).map((status) => (
+                <form method="post" class="act">
+                  <input type="hidden" name="action" value={status} />
+                  <input type="hidden" name="id" value={e.id} />
+                  <button class="btn" type="submit" aria-label={`${status === "done" ? "Done" : "Dropped"}: ${e.title}`}>{status === "done" ? "Done" : "Dropped"}</button>
+                </form>
+              ))}
+            </span>
+          </li>
+        ))}
+      </ul>
+    </details>
+  )}
 </Admin>
 
 <style>
@@ -129,6 +158,12 @@ const late = (e: DigestEntry) => e.day !== null && e.day < today;
     font: 500 13px/1 var(--mono);
     color: var(--muted);
     margin-left: 6px;
+  }
+  .old {
+    margin-top: 22px;
+  }
+  .old summary {
+    cursor: pointer;
   }
   .act {
     display: inline;

@@ -1,0 +1,93 @@
+---
+// An area's notes page and its journal. Journal text is always shown as plain text.
+import { env } from "cloudflare:workers";
+import { listJournal, type Area } from "../lib/hq-areas.ts";
+import { getPage, renderNotes } from "../lib/hq-pages.ts";
+import { formatDay } from "../lib/hq.ts";
+
+interface Props {
+  area: Area;
+  today: string;
+  /** What was typed, when saving it was refused. */
+  typed?: FormData | null;
+}
+
+const { area, today, typed = null } = Astro.props;
+const [page, entries] = await Promise.all([getPage(env.DB, area.id), listJournal(env.DB, { area: area.id, limit: 20 })]);
+const mine = typed?.get("action") === "journal" ? typed : null;
+---
+
+<section class="panel" id="notes">
+  <div class="top">
+    <h2>Notes</h2>
+    <a href={`/admin/hq/pages/${area.id}?edit=1`}>Edit</a>
+  </div>
+  {page?.body.trim() ? <div class="hq-notes" set:html={renderNotes(page.body)} /> : <p class="empty">Nothing written yet.</p>}
+</section>
+
+<section class="panel" id="journal">
+  <h2>Journal</h2>
+  {entries.length === 0 && <p class="empty">No entries yet.</p>}
+  <ul class="hq-list">
+    {entries.map((j) => (
+      <li>
+        <span class="text">{j.milestone === 1 && <span class="hq-tag warn">{j.day > today ? "planned" : "milestone"}</span>}{j.milestone === 1 && " "}{j.text}</span>
+        <span class="side hq-due">{formatDay(j.day)}</span>
+        <span class="sub actions">
+          {j.item_id !== null && <a href={`/admin/hq/items/${j.item_id}`}>Open the item</a>}
+          <form method="post">
+            <input type="hidden" name="action" value="journal-delete" />
+            <input type="hidden" name="id" value={j.id} />
+            <button class="plain" type="submit">Remove</button>
+          </form>
+        </span>
+      </li>
+    ))}
+  </ul>
+  <form method="post" class="hq-inline add">
+    <input type="hidden" name="action" value="journal" />
+    <label class="row wide"><span>What happened</span><textarea class="field" name="text" rows="2" maxlength="2000" required>{String(mine?.get("text") ?? "")}</textarea></label>
+    <label class="row"><span>Day</span><input class="field" type="date" name="day" value={String(mine?.get("day") ?? today)} /></label>
+    <label class="check"><input type="checkbox" name="milestone" value="1" checked={mine?.has("milestone") ?? false} /><span>A milestone</span></label>
+    <div class="btns"><button class="btn solid" type="submit">Add entry</button></div>
+  </form>
+</section>
+
+<style>
+  section {
+    margin-top: 22px;
+  }
+  .top {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 16px;
+  }
+  .top a {
+    color: var(--accent);
+    font-size: 13.5px;
+  }
+  .text {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+  .actions {
+    display: flex;
+    gap: 14px;
+  }
+  .plain {
+    border: 0;
+    padding: 0;
+    background: none;
+    font: inherit;
+    color: var(--muted);
+    text-decoration: underline;
+    cursor: pointer;
+  }
+  .plain:hover {
+    color: var(--ink);
+  }
+  .add {
+    margin-top: 18px;
+  }
+</style>

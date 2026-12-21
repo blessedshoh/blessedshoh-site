@@ -9,6 +9,7 @@ import {
   DATE_FIELDS,
   OPEN_STATUSES,
   STATUSES,
+  STATUS_LABELS,
   addDays,
   filterWhere,
   manualId,
@@ -185,6 +186,25 @@ export async function mustBeArea(db: D1Database, area: string): Promise<{ id: st
   return row;
 }
 
+/** ": status Interview, details". Goes into the weekly email too, so notes and details are only named. */
+function whatChanged(now: HqItem, p: ItemInput): string {
+  const did: string[] = [];
+  const name = (label: string, before: unknown, after: unknown) => before !== after && did.push(label);
+  name("type", now.type, p.type);
+  name("title", now.title, p.title);
+  name("organization", now.organization, p.organization);
+  name(`status ${STATUS_LABELS[p.status]}`, now.status, p.status);
+  name(`priority ${p.priority}`, now.priority, p.priority);
+  for (const f of DATE_FIELDS) name(p[f] ? `${f} ${p[f]}` : `no ${f}`, now[f], p[f]);
+  name("details", now.details, p.details);
+  name("next action", now.next_action, p.next_action);
+  name("links", now.links, JSON.stringify(p.links));
+  name("source chat", now.source_chat, p.source_chat);
+  name(p.unconfirmed ? "marked unconfirmed" : "confirmed", now.unconfirmed, p.unconfirmed);
+  if (p.area !== undefined) name(`area ${p.area}`, now.area, p.area);
+  return did.length > 0 ? `: ${did.join(", ")}` : "";
+}
+
 /** Saves an edit (marking it newer than the last import) or adds a manual item. Returns its id. */
 export async function saveItem(db: D1Database, who: string, id: number | null, p: ItemInput): Promise<number> {
   if (id === null) {
@@ -200,11 +220,9 @@ export async function saveItem(db: D1Database, who: string, id: number | null, p
     ]);
     return Number((inserted.results[0] as { id: number }).id);
   }
-  if (p.area !== undefined) {
-    const now = await db.prepare("SELECT area FROM hq_items WHERE id = ?").bind(id).first<{ area: string }>();
-    if (now?.area !== p.area) await mustBeArea(db, p.area);
-  }
-  await record(db, who, `Edited "${p.title}"`, [
+  const now = await db.prepare("SELECT * FROM hq_items WHERE id = ?").bind(id).first<HqItem>();
+  if (p.area !== undefined && now?.area !== p.area) await mustBeArea(db, p.area);
+  await record(db, who, `Edited "${p.title}"${now ? whatChanged(now, p) : ""}`, [
     db
       .prepare(
         `UPDATE hq_items SET type = ?, title = ?, organization = ?, status = ?, priority = ?, deadline = ?, submitted = ?, decision = ?,

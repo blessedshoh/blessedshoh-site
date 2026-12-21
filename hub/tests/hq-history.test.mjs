@@ -218,7 +218,7 @@ test("undoing an edit puts every field back, timestamps included", async () => {
   await undoChange(s.db, OWNER, batch);
   assert.deepEqual(dumpHq(s.raw), before);
   assert.ok(s.all("SELECT undone_at FROM hq_history WHERE batch = ?", batch)[0].undone_at);
-  assert.deepEqual(s.all("SELECT via, summary FROM hq_history ORDER BY id DESC LIMIT 1"), [{ via: "site", summary: 'Undid: Edited "Changed"' }]);
+  assert.deepEqual(s.all("SELECT via, summary FROM hq_history ORDER BY id DESC LIMIT 1"), [{ via: "site", summary: 'Undid: Edited "Changed": title, organization, status Idea, deadline 2027-01-05, links' }]);
 });
 
 test("undoing a deletion brings back the item with its touches, letters, cells and links", async () => {

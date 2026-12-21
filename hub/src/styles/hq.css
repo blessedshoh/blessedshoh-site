@@ -364,3 +364,35 @@ a.hq-tile:hover {
 .hq-mood.none {
   color: var(--muted);
 }
+
+/* A page's text, rendered. */
+.hq-notes {
+  max-width: 70ch;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.hq-notes h2 {
+  font-size: 18px !important;
+  margin: 22px 0 8px !important;
+}
+.hq-notes h3,
+.hq-notes h4 {
+  font-size: 15px;
+  font-weight: 600;
+  margin: 16px 0 6px;
+}
+.hq-notes > :first-child {
+  margin-top: 0 !important;
+}
+.hq-notes p,
+.hq-notes ul,
+.hq-notes ol {
+  margin: 0 0 12px;
+}
+.hq-notes ul,
+.hq-notes ol {
+  padding-left: 22px;
+}
+.hq-notes a {
+  color: var(--accent);
+}

@@ -6,7 +6,7 @@ import { addArea, addJournal, areaCards, deleteJournal, listAreas, listJournal, 
 import { getItem, listItems, saveItem } from "../src/lib/hq-db.ts";
 import { logTouch } from "../src/lib/hq-track.ts";
 import { applyImport, applyUpdate, parseUpdate } from "../src/lib/hq-update.ts";
-import { filterQuery, filtersFrom, importSql, parseExport, shanghaiDay } from "../src/lib/hq.ts";
+import { ago, filterQuery, filtersFrom, importSql, parseExport, shanghaiDay } from "../src/lib/hq.ts";
 import { Invalid } from "../src/lib/validate.ts";
 import { dumpHq, freshDb } from "./d1-shim.mjs";
 
@@ -233,4 +233,8 @@ test("the next 30 days covers every area, and leaves out closed items and contac
   ]);
   await saveItem(s.db, OWNER, null, fields({ title: "Dentist", event: "2026-12-28", area: "health" }));
   assert.deepEqual((await nextDates(s.db, "2026-12-22")).map((e) => [e.title, e.day]), [["Dentist", "2026-12-28"], ["In", "2027-01-21"]]);
+});
+
+test("ages read as a person would say them", () => {
+  assert.deepEqual([0, 1, 13, 14, 30, 59, 60, 365].map(ago), ["today", "yesterday", "13 days ago", "2 weeks ago", "4 weeks ago", "8 weeks ago", "2 months ago", "12 months ago"]);
 });

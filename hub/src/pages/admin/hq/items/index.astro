@@ -4,6 +4,7 @@ import "../../../../styles/hq.css";
 import { env } from "cloudflare:workers";
 import HqNav from "../../../../components/HqNav.astro";
 import Admin from "../../../../layouts/Admin.astro";
+import { listAreas } from "../../../../lib/hq-areas.ts";
 import { listItems, type ItemOrder } from "../../../../lib/hq-db.ts";
 import {
   SOURCE_LABELS,
@@ -23,7 +24,8 @@ import {
 const filters = filtersFrom(Astro.url.searchParams);
 const orderParam = Astro.url.searchParams.get("order");
 const order: ItemOrder = orderParam === "updated" || orderParam === "title" || orderParam === "priority" ? orderParam : "deadline";
-const items = await listItems(env.DB, filters, order);
+const [items, areas] = await Promise.all([listItems(env.DB, filters, order), listAreas(env.DB, true)]);
+const areaName = new Map(areas.map((a) => [a.id, a.name]));
 const today = todayIn();
 const done = Astro.url.searchParams.get("done");
 const q = filterQuery(filters);
@@ -36,7 +38,7 @@ const dueClass = (day: string) => {
   const n = daysBetween(today, day);
   return n < 0 ? "late" : n <= 7 ? "soon" : "";
 };
-const NOTICES: Record<string, string> = { deleted: "Item deleted." };
+const NOTICES: Record<string, string> = { deleted: "Item deleted. If that was a mistake, undo it on Recent." };
 ---
 
 <Admin title="HQ · items" notice={done ? NOTICES[done] ?? null : null}>
@@ -64,7 +66,7 @@ const NOTICES: Record<string, string> = { deleted: "Item deleted." };
     <div class="scroll">
       <table>
         <thead>
-          <tr><th>Item</th><th>Type</th><th>Status</th><th>Deadline</th><th>Source</th></tr>
+          <tr><th>Item</th><th>Area</th><th>Type</th><th>Status</th><th>Deadline</th><th>Source</th></tr>
         </thead>
         <tbody>
           {items.map((it) => (
@@ -76,6 +78,7 @@ const NOTICES: Record<string, string> = { deleted: "Item deleted." };
                   <div class="sub">{it.organization}{it.organization && it.next_action && " · "}{it.next_action && <span>Next: {it.next_action}</span>}</div>
                 )}
               </td>
+              <td>{areaName.get(it.area) ?? it.area}</td>
               <td>{TYPE_LABELS[it.type as ItemType]}</td>
               <td><span class={`hq-tag st-${it.status}`}>{STATUS_LABELS[it.status]}</span></td>
               <td class="due">

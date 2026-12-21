@@ -1,0 +1,67 @@
+---
+// The Me page, or an area's notes page: shown as written, with a plain text box to edit it.
+// The box carries the version it was opened at, so a save can't overwrite a newer one unseen.
+import "../../../../styles/hq.css";
+import { env } from "cloudflare:workers";
+import HqNav from "../../../../components/HqNav.astro";
+import Admin from "../../../../layouts/Admin.astro";
+import { getPage, renderNotes, savePage } from "../../../../lib/hq-pages.ts";
+import { filtersFrom, formatDay, shanghaiDay } from "../../../../lib/hq.ts";
+import { Invalid } from "../../../../lib/validate.ts";
+
+const slug = Astro.params.slug!;
+let problem: string | null = null;
+let typed: string | null = null;
+let read = 0;
+if (Astro.request.method === "POST") {
+  const form = await Astro.request.formData();
+  typed = String(form.get("body") ?? "");
+  read = Number(form.get("version"));
+  try {
+    await savePage(env.DB, Astro.locals.admin ?? "", slug, read, typed);
+    return Astro.redirect(`/admin/hq/pages/${slug}?done=1`, 303);
+  } catch (error) {
+    if (!(error instanceof Invalid)) throw error;
+    problem = error.message;
+  }
+}
+const page = await getPage(env.DB, slug);
+if (!page) return Astro.redirect("/admin/hq");
+const stale = typed !== null && read !== page.version;
+if (stale) problem = "This page changed while you were editing, so nothing was saved. The newer version is shown first, and your text is still in the box below it.";
+const editing = typed !== null || Astro.url.searchParams.has("edit");
+---
+
+<Admin title={slug === "me" ? "HQ · Me" : `HQ · ${page.title}`} notice={!problem && Astro.url.searchParams.has("done") ? "Saved." : null} problem={problem}>
+  <HqNav current={page.area ?? "me"} filters={filtersFrom(new URLSearchParams())} bar={false} />
+
+  <section class="panel">
+    {page.body.trim() ? <div class="hq-notes" set:html={renderNotes(page.body)} /> : <p class="empty">Nothing written yet.</p>}
+    <p class="help">Version {page.version}, last changed {formatDay(shanghaiDay(page.updated_at))}. Claude reads this page{slug === "me" && " first"} and can edit it; Recent can undo any edit.</p>
+  </section>
+
+  <details class="panel edit" open={editing}>
+    <summary class="k">Edit</summary>
+    <form method="post" action={`/admin/hq/pages/${slug}`}>
+      <input type="hidden" name="version" value={page.version} />
+      <label class="row"><span>{stale ? "Your text, not saved" : "Text"}</span><textarea class="field" name="body" rows="22" maxlength="50000">{typed ?? page.body}</textarea></label>
+      <p class="help"># starts a heading and - a list item. **Two stars** make bold, and [words](https://…) a link.</p>
+      <div class="btns">
+        <button class="btn solid" type="submit">{stale ? "Save mine over the newer version" : "Save"}</button>
+        <a class="btn" href={`/admin/hq/pages/${slug}`}>{stale ? "Discard my text" : "Cancel"}</a>
+      </div>
+    </form>
+  </details>
+</Admin>
+
+<style>
+  .edit {
+    margin-top: 22px;
+  }
+  summary {
+    cursor: pointer;
+  }
+  form {
+    margin-top: 14px;
+  }
+</style>

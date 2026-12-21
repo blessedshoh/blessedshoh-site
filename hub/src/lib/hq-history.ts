@@ -263,7 +263,7 @@ export async function undoChange(db: D1Database, who: string, batch: string): Pr
   if (entry.undone_at) throw new Invalid("That change was already undone.");
   const changes = await rowChanges(db, batch);
   if (changes.length === 0) throw new Invalid("That change can't be undone.");
-  if (changes.some(changedSince)) throw new Invalid("This changed again since, so it can't be undone here. Open it to compare.");
+  if (changes.some(changedSince)) throw new Invalid("This changed again since, so it can't be undone here. Both versions are shown under the change.");
 
   const mine = new Set(changes.map((c) => idOf(c.table, c.key)));
   const pointers = Object.entries(POINTERS).flatMap(([parent, list]) => {

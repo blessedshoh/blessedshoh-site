@@ -4,6 +4,7 @@
 import "../../../../styles/hq.css";
 import { env } from "cloudflare:workers";
 import Admin from "../../../../layouts/Admin.astro";
+import { listAreas } from "../../../../lib/hq-areas.ts";
 import { deleteItem, getItem, linksOf, saveItem, type HqItem, type Related } from "../../../../lib/hq-db.ts";
 import {
   DATE_FIELDS,
@@ -33,8 +34,11 @@ const back = `/admin/hq/items${filterQuery(filtersFrom(Astro.url.searchParams))}
 if (!isNew && !Number.isInteger(id)) return Astro.redirect("/admin/hq/items");
 
 type Values = Omit<HqItem, "id" | "ext_id" | "meta" | "imported_at" | "edited_at" | "created_at" | "updated_at">;
+const areas = await listAreas(env.DB, true);
+// "+ Add item" on an area's page starts the item in that area.
+const preset = areas.find((a) => a.id === Astro.url.searchParams.get("area") && !a.archived)?.id ?? "career";
 const blank: Values = {
-  source: "manual", type: "task", title: "", organization: "", status: "idea", priority: "medium",
+  area: preset, source: "manual", type: "task", title: "", organization: "", status: "idea", priority: "medium",
   deadline: null, submitted: null, decision: null, event: null, details: "", next_action: "",
   links: "[]", source_chat: "", unconfirmed: 0,
 };
@@ -88,7 +92,7 @@ if (Astro.request.method === "POST") {
     const day = (k: string) => get(k) || null;
     values = {
       ...values,
-      type: get("type"), title: get("title"), organization: get("organization"),
+      area: get("area"), type: get("type"), title: get("title"), organization: get("organization"),
       status: get("status") as Values["status"], priority: get("priority") as Values["priority"],
       deadline: day("deadline"), submitted: day("submitted"), decision: day("decision"), event: day("event"),
       details: get("details"), next_action: get("next_action"), source_chat: get("source_chat"),
@@ -97,6 +101,8 @@ if (Astro.request.method === "POST") {
   }
 }
 
+// An archived area is offered only to an item already in it.
+const areaChoices = areas.filter((a) => !a.archived || a.id === stored?.area);
 const today = todayIn();
 const links = linksOf(values);
 const dated = DATE_FIELDS.filter((f) => stored?.[f]);
@@ -119,6 +125,7 @@ const QUICK_STAGES: Stage[] = ["chat_booked", "chat_done", "referral", "bounced"
     <section class="panel summary">
       <div class="hq-tags">
         <span class={`hq-tag src-${stored.source}`}>{SOURCE_LABELS[stored.source as Source]}</span>
+        <span class="hq-tag">{areas.find((a) => a.id === stored!.area)?.name ?? stored.area}</span>
         <span class="hq-tag">{TYPE_LABELS[stored.type as ItemType]}</span>
         <span class={`hq-tag st-${stored.status}`}>{STATUS_LABELS[stored.status]}</span>
         <span class="hq-tag"><span class={`hq-prio ${stored.priority}`} />{stored.priority}</span>
@@ -256,7 +263,10 @@ const QUICK_STAGES: Stage[] = ["chat_booked", "chat_done", "referral", "bounced"
     <section class="panel">
       <h2>{isNew ? "New item" : "Edit"}</h2>
       <label class="row"><span>Title</span><input class="field" name="title" value={values.title} maxlength="300" required /></label>
-      <div class="three">
+      <div class="four">
+        <label class="row"><span>Area</span>
+          <select class="field" name="area">{areaChoices.map((a) => <option value={a.id} selected={a.id === values.area}>{a.name}</option>)}</select>
+        </label>
         <label class="row"><span>Type</span>
           <select class="field" name="type">{TYPES.map((t) => <option value={t} selected={t === values.type}>{TYPE_LABELS[t]}</option>)}</select>
         </label>
@@ -290,9 +300,9 @@ const QUICK_STAGES: Stage[] = ["chat_booked", "chat_done", "referral", "bounced"
   </form>
 
   {!isNew && (
-    <form method="post" class="danger" data-confirm={`Delete "${values.title}"? This cannot be undone, and a later re-import would bring it back.`}>
+    <form method="post" class="danger" data-confirm={`Delete "${values.title}"? You can undo this on the Recent page.`}>
       <button class="btn" name="action" value="delete">Delete item</button>
-      <span class="help">Removes it for good. To keep it out of the way, set its status to Dropped or Done instead.</span>
+      <span class="help">Recent can undo this for 180 days. To only keep it out of the way, set its status to Dropped or Done instead.</span>
     </form>
   )}
 </Admin>
@@ -396,13 +406,9 @@ const QUICK_STAGES: Stage[] = ["chat_booked", "chat_done", "referral", "bounced"
     cursor: pointer;
     margin-bottom: 10px;
   }
-  .three,
   .four {
     display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: 12px;
-  }
-  .four {
     grid-template-columns: repeat(4, minmax(0, 1fr));
   }
   .danger {
@@ -421,7 +427,6 @@ const QUICK_STAGES: Stage[] = ["chat_booked", "chat_done", "referral", "bounced"
     border-color: var(--loss);
   }
   @media (max-width: 760px) {
-    .three,
     .four {
       grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
     }

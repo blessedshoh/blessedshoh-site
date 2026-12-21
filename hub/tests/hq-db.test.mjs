@@ -142,6 +142,21 @@ test("a manual item is added, saved and deleted, with its links", async () => {
   assert.equal(raw.prepare("SELECT COUNT(*) AS n FROM hq_links WHERE from_item = ? OR to_item = ?").get(id, id).n, 0);
   assert.deepEqual(
     raw.prepare("SELECT summary FROM changes WHERE area = 'hq' ORDER BY id").all().map((r) => r.summary),
-    ['Added "Call the registrar"', 'Edited "Call the registrar today"', 'Deleted "Call the registrar today"'],
+    ['Added "Call the registrar"', 'Edited "Call the registrar today": title', 'Deleted "Call the registrar today"'],
   );
+});
+
+test("an edit's line says what changed: status and dates by value, the rest by name", async () => {
+  const { raw, db } = seeded();
+  const base = {
+    type: "application", title: "Analyst", organization: "", status: "idea", priority: "high", deadline: "2026-12-08", submitted: null, decision: null,
+    event: null, details: "", next_action: "", links: [], source_chat: "", unconfirmed: 0,
+  };
+  const id = await saveItem(db, "me", null, base);
+  const last = () => raw.prepare("SELECT summary FROM hq_history ORDER BY id DESC LIMIT 1").get().summary;
+  const next = { ...base, status: "in_progress", deadline: null, event: "2027-01-05", details: "private words", area: "projects" };
+  await saveItem(db, "me", id, next);
+  assert.equal(last(), 'Edited "Analyst": status In progress, no deadline, event 2027-01-05, details, area projects');
+  await saveItem(db, "me", id, { ...next, area: undefined, links: ["https://example.com"], unconfirmed: 1 });
+  assert.equal(last(), 'Edited "Analyst": links, marked unconfirmed');
 });

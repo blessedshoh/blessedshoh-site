@@ -43,6 +43,7 @@ const career = [
   { key: "items", label: "Items", url: "/admin/hq/items" },
   { key: "import", label: "Import", url: "/admin/hq/import" },
 ];
+const addTo = areas.some((a) => a.id === current && a.id !== "career") ? `?area=${current}` : "";
 const second = career.some((t) => t.key === current);
 const here = [...career, ...main].find((t) => t.key === current)?.url ?? "/admin/hq";
 const chosen = filters.areas ?? [];
@@ -54,7 +55,7 @@ const active = filters.sources.length + filters.types.length + (areaChips ? chos
     {main.map((t) => (
       <a href={t.url} aria-current={t.key === current ? "page" : second && t.key === "career" ? "true" : undefined}>{t.label}</a>
     ))}
-    <a class="hq-add" href="/admin/hq/items/new">+ Add item</a>
+    <a class="hq-add" href={`/admin/hq/items/new${addTo}`}>+ Add item</a>
   </nav>
   {second && (
     <nav class="hq-tabs sub" aria-label="Career">
