@@ -186,6 +186,8 @@ export interface ParsedExport {
 
 const ISO_DAY = /^\d{4}-\d{2}-\d{2}$/;
 export const EXT_ID = /^[a-z0-9][a-z0-9-]{0,119}$/;
+/** An id for an item added in HQ. The random part keeps two added in the same millisecond apart. */
+export const manualId = () => `manual-${Date.now().toString(36)}-${crypto.randomUUID().slice(0, 8)}`;
 
 export const oneOf = <T extends string>(list: readonly T[], value: unknown): value is T => typeof value === "string" && (list as readonly string[]).includes(value);
 

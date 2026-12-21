@@ -1,7 +1,8 @@
 // HQ reads and writes. Only /admin/hq pages call these, and the middleware has already
-// checked the admin's sign-in by then. Every write is logged in the same batch.
+// checked the admin's sign-in by then. Every write goes through record(), so it is logged and
+// can be undone.
 
-import { logStatement } from "./log.ts";
+import { record } from "./hq-history.ts";
 import { Invalid } from "./validate.ts";
 import {
   BOARD_DEFAULT_TYPES,
@@ -10,6 +11,7 @@ import {
   STATUSES,
   addDays,
   filterWhere,
+  manualId,
   type DateField,
   type Filters,
   type ItemInput,
@@ -173,20 +175,18 @@ const editable = (p: ItemInput) => [
 /** Saves an edit (marking it newer than the last import) or adds a manual item. Returns its id. */
 export async function saveItem(db: D1Database, who: string, id: number | null, p: ItemInput): Promise<number> {
   if (id === null) {
-    const extId = `manual-${Date.now().toString(36)}`;
-    const [inserted] = await db.batch([
+    const [inserted] = await record(db, who, `Added "${p.title}"`, [
       db
         .prepare(
           `INSERT INTO hq_items (source, ext_id, type, title, organization, status, priority, deadline, submitted, decision, event,
            details, next_action, links, source_chat, unconfirmed, edited_at) VALUES ('manual', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
            RETURNING id`,
         )
-        .bind(extId, ...editable(p)),
-      logStatement(db, who, "hq", `Added "${p.title}"`),
+        .bind(manualId(), ...editable(p)),
     ]);
     return Number((inserted.results[0] as { id: number }).id);
   }
-  await db.batch([
+  await record(db, who, `Edited "${p.title}"`, [
     db
       .prepare(
         `UPDATE hq_items SET type = ?, title = ?, organization = ?, status = ?, priority = ?, deadline = ?, submitted = ?, decision = ?,
@@ -194,7 +194,6 @@ export async function saveItem(db: D1Database, who: string, id: number | null, p
          updated_at = datetime('now') WHERE id = ?`,
       )
       .bind(...editable(p), id),
-    logStatement(db, who, "hq", `Edited "${p.title}"`),
   ]);
   return id;
 }
@@ -203,18 +202,16 @@ export async function setStatus(db: D1Database, who: string, id: number, status:
   const row = await db.prepare("SELECT title, status FROM hq_items WHERE id = ?").bind(id).first<{ title: string; status: string }>();
   if (!row) throw new Invalid("That card could not be found.");
   if (row.status === status) return;
-  await db.batch([
+  await record(db, who, `Moved "${row.title}" from ${row.status} to ${status}`, [
     db.prepare("UPDATE hq_items SET status = ?, edited_at = datetime('now'), updated_at = datetime('now') WHERE id = ?").bind(status, id),
-    logStatement(db, who, "hq", `Moved "${row.title}" from ${row.status} to ${status}`),
   ]);
 }
 
 export async function deleteItem(db: D1Database, who: string, id: number) {
   const row = await db.prepare("SELECT title FROM hq_items WHERE id = ?").bind(id).first<{ title: string }>();
   if (!row) return;
-  await db.batch([
+  await record(db, who, `Deleted "${row.title}"`, [
     db.prepare("DELETE FROM hq_links WHERE from_item = ? OR to_item = ?").bind(id, id),
     db.prepare("DELETE FROM hq_items WHERE id = ?").bind(id),
-    logStatement(db, who, "hq", `Deleted "${row.title}"`),
   ]);
 }

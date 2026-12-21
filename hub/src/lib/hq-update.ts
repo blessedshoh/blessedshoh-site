@@ -5,6 +5,7 @@
 // over edits made in HQ, only ever adds links, and never deletes anything. Every reference is
 // checked first; one problem anywhere and nothing is written.
 
+import { noteChange, record as recordChange } from "./hq-history.ts";
 import { logStatement } from "./log.ts";
 import {
   CELL_STATUSES,
@@ -447,7 +448,10 @@ export async function applyUpdate(db: D1Database, who: string, u: ParsedUpdate):
       );
     }
   }
-  if (first.length > 0) await db.batch(first);
+  // Both batches are one entry in the history. Only the second is logged.
+  const batch = crypto.randomUUID();
+  const summary = `Applied an HQ update (${u.source}): ${updateSummary(result)}`;
+  if (first.length > 0) await recordChange(db, who, summary, first, { batch, log: false });
 
   // Every reference exists now; resolve each to its row, this source first.
   const ids = new Map<string, number>();
@@ -510,8 +514,7 @@ export async function applyUpdate(db: D1Database, who: string, u: ParsedUpdate):
     firmsSeen.set(key, firm);
     second.push(firmStatement(db, firm));
   }
-  second.push(logStatement(db, who, "hq", `Applied an HQ update (${u.source}): ${updateSummary(result)}`));
-  await db.batch(second);
+  await recordChange(db, who, summary, second, { batch });
   return result;
 }
 
@@ -548,9 +551,11 @@ const sqlNow = () => new Date().toISOString().replace("T", " ").slice(0, 19);
 /** Imports a full export in one batch (the same statements as the import script) and logs it. */
 export async function applyImport(db: D1Database, who: string, exp: ParsedExport, overwrite: boolean, now = sqlNow()): Promise<ImportPreview> {
   const p = await previewImport(db, exp, overwrite);
+  const summary = `Imported the ${exp.source} export: ${p.added} added, ${p.updated} updated${p.skipped ? `, ${p.skipped} kept (edited in HQ)` : ""}`;
   await db.batch([
     ...importStatements(exp, { overwrite, now }).map((sql) => db.prepare(sql)),
-    logStatement(db, who, "hq", `Imported the ${exp.source} export: ${p.added} added, ${p.updated} updated${p.skipped ? `, ${p.skipped} kept (edited in HQ)` : ""}`),
+    noteChange(db, who, summary),
+    logStatement(db, who, "hq", summary),
   ]);
   return p;
 }

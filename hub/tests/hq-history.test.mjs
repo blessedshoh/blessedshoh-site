@@ -3,6 +3,9 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { HISTORY_TABLES, historyTriggersSql, record } from "../src/lib/hq-history.ts";
+import { deleteItem, saveItem, setStatus } from "../src/lib/hq-db.ts";
+import { addReferee, deleteFirm, deleteLetter, logTouch, markReferee, saveCell, saveContactInfo, saveFirm, saveLetter, setStage } from "../src/lib/hq-track.ts";
+import { applyImport, applyUpdate, parseUpdate } from "../src/lib/hq-update.ts";
 import { importSql, parseExport } from "../src/lib/hq.ts";
 import { freshDb, migration } from "./d1-shim.mjs";
 
@@ -128,4 +131,74 @@ test("the seeds: four areas, the Me page, and projects and skills moved", () => 
   ]);
   assert.match(raw.prepare("SELECT body FROM hq_pages WHERE slug = 'me'").get().body, /^## Who I am\n\n## What I've done\n\n[\s\S]*## How I like to work with Claude\n$/);
   assert.deepEqual(rows("SELECT * FROM hq_history_rows"), []);
+});
+
+// --- every write path -------------------------------------------------------------------------
+
+const OWNER = "owner@example.com";
+const fields = (over = {}) => ({
+  type: "task", title: "Example task", organization: "", status: "idea", priority: "medium", deadline: null, submitted: null, decision: null,
+  event: null, details: "", next_action: "", links: [], source_chat: "", unconfirmed: 0, ...over,
+});
+const firm = { name: "Example Bank", app_limit: 2, used_outside: 0, sponsorship: "unknown", notes: "" };
+const touch = { day: "2026-12-01", channel: "email", direction: "out", summary: "Asked about the role" };
+
+test("every HQ write leaves one history entry", async () => {
+  const writes = {
+    "saveItem (new)": (s) => saveItem(s.db, OWNER, null, fields()),
+    "saveItem (edit)": (s) => saveItem(s.db, OWNER, s.id("app"), fields({ type: "application" })),
+    setStatus: (s) => setStatus(s.db, OWNER, s.id("app"), "submitted"),
+    deleteItem: (s) => deleteItem(s.db, OWNER, s.id("app")),
+    saveCell: (s) => saveCell(s.db, OWNER, s.id("cv"), s.id("program"), { requirement: "required", status: "ready", note: "" }),
+    saveLetter: (s) => saveLetter(s.db, OWNER, s.id("jane"), s.id("program"), { status: "agreed" }),
+    markReferee: (s) => markReferee(s.db, OWNER, s.id("jane"), true),
+    addReferee: (s) => addReferee(s.db, OWNER, { title: "Prof Example", organization: "", email: "prof@example.com" }),
+    logTouch: (s) => logTouch(s.db, OWNER, s.id("jane"), touch),
+    setStage: (s) => setStage(s.db, OWNER, s.id("jane"), "referral"),
+    saveContactInfo: (s) => saveContactInfo(s.db, OWNER, s.id("jane"), { email: "jane@example.com", linkedin: "", connection: "" }),
+    saveFirm: (s) => saveFirm(s.db, OWNER, firm),
+    deleteFirm: (s) => deleteFirm(s.db, OWNER, "Known Firm"),
+    deleteLetter: (s) => deleteLetter(s.db, OWNER, s.id("jane"), s.id("app")),
+    applyUpdate: (s) => applyUpdate(s.db, OWNER, update({ items: [{ id: "app", status: "submitted" }] })),
+  };
+  for (const [name, write] of Object.entries(writes)) {
+    const s = setup();
+    s.raw.exec(`INSERT INTO hq_firms (name) VALUES ('Known Firm'); INSERT INTO hq_letters (referee_id, app_id) VALUES (${s.id("jane")}, ${s.id("app")})`);
+    await write(s);
+    assert.equal(s.all("SELECT * FROM hq_history").length, 1, name);
+    assert.ok(s.all("SELECT * FROM hq_history_rows").length >= 1, name);
+    assert.equal(s.all("SELECT * FROM changes").length, 1, name);
+  }
+});
+
+const update = (over) => parseUpdate(JSON.stringify({ hq_update: 1, source: "career", ...over }));
+
+test("a new referee arrives with their email and stage in one change", async () => {
+  const s = setup();
+  const id = await addReferee(s.db, OWNER, { title: "Prof Example", organization: "", email: "prof@example.com" });
+  assert.deepEqual(s.all("SELECT email, is_referee, stage FROM hq_contacts WHERE item_id = ?", id), [{ email: "prof@example.com", is_referee: 1, stage: "to_contact" }]);
+  assert.deepEqual(s.all("SELECT tbl FROM hq_history_rows ORDER BY id").map((r) => r.tbl), ["hq_items", "hq_contacts"]);
+});
+
+test("two items added in the same millisecond don't collide", async () => {
+  const s = setup();
+  const added = await Promise.all([1, 2, 3, 4].map((n) => saveItem(s.db, OWNER, null, fields({ title: `Task ${n}` }))));
+  assert.equal(new Set(added).size, 4);
+});
+
+test("an update block with items and touches is one entry", async () => {
+  const s = setup();
+  await applyUpdate(s.db, "claude-connector", update({ items: [{ id: "app", status: "submitted" }], touches: [{ contact: "jane", ...touch }] }));
+  const entries = s.all("SELECT batch, via, summary FROM hq_history");
+  assert.equal(entries.length, 1);
+  assert.match(entries[0].summary, /1 changed, 1 touch/);
+  assert.deepEqual([...new Set(s.all("SELECT batch, tbl FROM hq_history_rows").map((r) => `${r.batch === entries[0].batch}:${r.tbl}`))].sort(), ["true:hq_contacts", "true:hq_items", "true:hq_touches"]);
+  assert.equal(s.all("SELECT * FROM changes").length, 1);
+});
+
+test("an import is one entry without rows", async () => {
+  const s = setup();
+  await applyImport(s.db, OWNER, parseExport(JSON.stringify({ source: "career", items: [item("extra")] })), false);
+  assert.deepEqual(s.all("SELECT via, summary FROM hq_history"), [{ via: "site", summary: "Imported the career export: 1 added, 0 updated" }]);
+  assert.deepEqual(s.all("SELECT * FROM hq_history_rows"), []);
 });

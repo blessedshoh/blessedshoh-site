@@ -62,6 +62,9 @@ const entryStatement = (db: D1Database, who: string, summary: string, batch: str
     .prepare("INSERT INTO hq_history (batch, who, via, summary) VALUES (?, ?, ?, ?) ON CONFLICT (batch) DO UPDATE SET summary = excluded.summary")
     .bind(batch, who, viaOf(who), summary.slice(0, 300));
 
+/** An entry without its rows, for a change too big to undo (an import). */
+export const noteChange = (db: D1Database, who: string, summary: string) => entryStatement(db, who, summary, crypto.randomUUID());
+
 const at = (table: string, column: string) => `json_extract(COALESCE(r.after, r.before), '$[${HISTORY_TABLES[table].columns.indexOf(column)}]')`;
 const itemArea = (table: string, column: string) => `(SELECT i.area FROM hq_items i WHERE i.id = ${at(table, column)})`;
 /** The area a recorded row belongs to: its own, its item's, or career for a firm. */

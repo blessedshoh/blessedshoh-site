@@ -1,8 +1,8 @@
 // HQ phase 2's tracking data: the document checklist, referee letters, networking and firm
-// limits. These tables are HQ's own (an import never writes them). Every write is logged
-// in the same batch, like the rest of the admin.
+// limits. These tables are HQ's own (an import never writes them). Every write goes
+// through record(), so it is logged and can be undone.
 
-import { logStatement } from "./log.ts";
+import { record } from "./hq-history.ts";
 import {
   COLUMN_TYPES,
   OPEN_STATUSES,
@@ -10,6 +10,7 @@ import {
   USED_STATUSES,
   applyTouch,
   filterWhere,
+  manualId,
   parseContactDetails,
   stageChange,
   stageFromStatus,
@@ -130,9 +131,8 @@ export const cellStatement = (db: D1Database, docId: number, appId: number, c: {
 export async function saveCell(db: D1Database, who: string, docId: number, appId: number, c: { requirement: Requirement; status: CellStatus; note: string }) {
   const doc = await mustBe(db, docId, ["document"], "a document");
   const app = await mustBe(db, appId, COLUMN_TYPES, "an application, program or scholarship");
-  await db.batch([
+  await record(db, who, `Checklist: "${doc.title}" for "${app.title}" is ${c.requirement.replace("_", " ")}, ${c.status}`, [
     cellStatement(db, docId, appId, c),
-    logStatement(db, who, "hq", `Checklist: "${doc.title}" for "${app.title}" is ${c.requirement.replace("_", " ")}, ${c.status}`),
   ]);
 }
 
@@ -214,18 +214,16 @@ export function letterStatements(db: D1Database, refereeId: number, appId: numbe
 export async function saveLetter(db: D1Database, who: string, refereeId: number, appId: number, patch: LetterPatch) {
   const ref = await mustBe(db, refereeId, ["contact"], "a contact");
   const app = await mustBe(db, appId, COLUMN_TYPES, "an application, program or scholarship");
-  await db.batch([
+  await record(db, who, `Letter from "${ref.title}" for "${app.title}"${patch.status ? `: ${patch.status.replace("_", " ")}` : " updated"}`, [
     ...letterStatements(db, refereeId, appId, patch),
-    logStatement(db, who, "hq", `Letter from "${ref.title}" for "${app.title}"${patch.status ? `: ${patch.status.replace("_", " ")}` : " updated"}`),
   ]);
 }
 
 export async function markReferee(db: D1Database, who: string, itemId: number, on: boolean) {
   const it = await mustBe(db, itemId, ["contact"], "a contact");
-  await db.batch([
+  await record(db, who, `${on ? "Marked" : "Unmarked"} "${it.title}" as a referee`, [
     ensureContact(db, itemId),
     db.prepare("UPDATE hq_contacts SET is_referee = ?, updated_at = datetime('now') WHERE item_id = ?").bind(on ? 1 : 0, itemId),
-    logStatement(db, who, "hq", `${on ? "Marked" : "Unmarked"} "${it.title}" as a referee`),
   ]);
 }
 
@@ -233,15 +231,16 @@ export async function markReferee(db: D1Database, who: string, itemId: number, o
 export async function addReferee(db: D1Database, who: string, p: { title: string; organization: string; email: string }): Promise<number> {
   const title = p.title.trim().slice(0, 300);
   if (!title) throw new Invalid("Give the referee a name.");
-  const [inserted] = await db.batch([
+  const extId = manualId();
+  const [inserted] = await record(db, who, `Added referee "${title}"`, [
     db
       .prepare("INSERT INTO hq_items (source, ext_id, type, title, organization, status, edited_at) VALUES ('manual', ?, 'contact', ?, ?, 'idea', datetime('now')) RETURNING id")
-      .bind(`manual-${Date.now().toString(36)}`, title, p.organization.trim().slice(0, 300)),
-    logStatement(db, who, "hq", `Added referee "${title}"`),
+      .bind(extId, title, p.organization.trim().slice(0, 300)),
+    db
+      .prepare("INSERT INTO hq_contacts (item_id, stage, is_referee, email) SELECT id, 'to_contact', 1, ? FROM hq_items WHERE source = 'manual' AND ext_id = ?")
+      .bind(p.email.trim().slice(0, 200), extId),
   ]);
-  const id = Number((inserted.results[0] as { id: number }).id);
-  await db.prepare("INSERT INTO hq_contacts (item_id, stage, is_referee, email) VALUES (?, 'to_contact', 1, ?)").bind(id, p.email.trim().slice(0, 200)).run();
-  return id;
+  return Number((inserted.results[0] as { id: number }).id);
 }
 
 // --- networking ---------------------------------------------------------------------------
@@ -324,11 +323,10 @@ export const touchStatement = (db: D1Database, itemId: number, t: { day: string;
 export async function logTouch(db: D1Database, who: string, itemId: number, t: { day: string; channel: Channel; direction: "out" | "in"; summary: string }): Promise<ContactState> {
   const now = await mustBeContact(db, itemId);
   const next = applyTouch(now, t);
-  await db.batch([
+  await record(db, who, `${t.direction === "out" ? "Wrote to" : "Heard from"} "${now.title}" (${t.channel}, ${t.day})`, [
     ensureContact(db, itemId),
     touchStatement(db, itemId, t),
     writeState(db, itemId, next),
-    logStatement(db, who, "hq", `${t.direction === "out" ? "Wrote to" : "Heard from"} "${now.title}" (${t.channel}, ${t.day})`),
   ]);
   return next;
 }
@@ -336,15 +334,14 @@ export async function logTouch(db: D1Database, who: string, itemId: number, t: {
 export async function setStage(db: D1Database, who: string, itemId: number, stage: Stage) {
   const now = await mustBeContact(db, itemId);
   if (now.stage === stage) return;
-  await db.batch([ensureContact(db, itemId), writeState(db, itemId, stageChange(now, stage)), logStatement(db, who, "hq", `"${now.title}": ${now.stage} to ${stage}`)]);
+  await record(db, who, `"${now.title}": ${now.stage} to ${stage}`, [ensureContact(db, itemId), writeState(db, itemId, stageChange(now, stage))]);
 }
 
 export async function saveContactInfo(db: D1Database, who: string, itemId: number, p: { email: string; linkedin: string; connection: string }) {
   const now = await mustBeContact(db, itemId);
-  await db.batch([
+  await record(db, who, `Updated contact details for "${now.title}"`, [
     ensureContact(db, itemId),
     db.prepare("UPDATE hq_contacts SET email = ?, linkedin = ?, connection = ?, updated_at = datetime('now') WHERE item_id = ?").bind(p.email, p.linkedin, p.connection, itemId),
-    logStatement(db, who, "hq", `Updated contact details for "${now.title}"`),
   ]);
 }
 
@@ -402,14 +399,13 @@ export const firmStatement = (db: D1Database, p: FirmInput) =>
 export async function saveFirm(db: D1Database, who: string, p: FirmInput) {
   const name = p.name.trim().slice(0, 200);
   if (!name) throw new Invalid("Give the firm a name.");
-  await db.batch([
+  await record(db, who, `Firm "${name}": ${p.app_limit === null ? "no limit" : `limit ${p.app_limit}`}`, [
     firmStatement(db, { ...p, name }),
-    logStatement(db, who, "hq", `Firm "${name}": ${p.app_limit === null ? "no limit" : `limit ${p.app_limit}`}`),
   ]);
 }
 
 export async function deleteFirm(db: D1Database, who: string, name: string) {
-  await db.batch([db.prepare("DELETE FROM hq_firms WHERE name = ? COLLATE NOCASE").bind(name.trim()), logStatement(db, who, "hq", `Removed firm "${name.trim()}"`)]);
+  await record(db, who, `Removed firm "${name.trim()}"`, [db.prepare("DELETE FROM hq_firms WHERE name = ? COLLATE NOCASE").bind(name.trim())]);
 }
 
 /** Organizations on applications that have no firm row yet, most applications first. */
@@ -450,9 +446,8 @@ export async function deleteLetter(db: D1Database, who: string, refereeId: numbe
     .bind(refereeId, appId)
     .first<{ ref: string; app: string }>();
   if (!row) return;
-  await db.batch([
+  await record(db, who, `Removed the letter from "${row.ref}" for "${row.app}"`, [
     db.prepare("DELETE FROM hq_letters WHERE referee_id = ? AND app_id = ?").bind(refereeId, appId),
-    logStatement(db, who, "hq", `Removed the letter from "${row.ref}" for "${row.app}"`),
   ]);
 }
 
