@@ -117,6 +117,16 @@ test("a write that changes no row leaves no history entry", async () => {
   assert.deepEqual([all("SELECT * FROM hq_history"), all("SELECT * FROM hq_history_rows")], [[], []]);
 });
 
+test("the Me page starts the same whether Git checked the migration out with LF or CRLF", () => {
+  for (const eol of ["\n", "\r\n"]) {
+    const { raw } = freshDb(["0001_initial.sql", "0002_treasury.sql", "0003_hq.sql", "0004_hq_phase2.sql"]);
+    raw.exec(migration("0005_hq_areas.sql").replace(/\r?\n/g, eol));
+    const { body } = raw.prepare("SELECT body FROM hq_pages WHERE slug = 'me'").get();
+    assert.ok(body.startsWith("## Who I am\n\n## What I've done\n"), JSON.stringify(eol));
+    assert.ok(!body.includes("\r"), JSON.stringify(eol));
+  }
+});
+
 test("the seeds: four areas, the Me page, and projects and skills moved", () => {
   const { raw } = freshDb(["0001_initial.sql", "0002_treasury.sql", "0003_hq.sql", "0004_hq_phase2.sql"]);
   raw.exec("INSERT INTO hq_items (source, ext_id, type, title, status) VALUES ('career', 's', 'skill', 'Example skill', 'idea'), ('career', 'g', 'goal', 'Example goal', 'idea')");
