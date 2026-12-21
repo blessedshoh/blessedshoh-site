@@ -5,7 +5,8 @@ import { test } from "node:test";
 import { createHash } from "node:crypto";
 
 import { deleteItem } from "../src/lib/hq-db.ts";
-import { FILE_TYPES, MAX_BYTES, MAX_TEXT, addVersion, extOf, isStoreOnly, listDocuments, readText, readableVersions, searchTexts, setStoreOnly, storeFile, versions } from "../src/lib/hq-files.ts";
+import { FILE_TYPES, MAX_BYTES, MAX_TEXT, extOf } from "../src/lib/hq-file-kinds.ts";
+import { addVersion, isStoreOnly, listDocuments, readText, readableVersions, searchTexts, setStoreOnly, storeFile, versions } from "../src/lib/hq-files.ts";
 import { record, undoChange } from "../src/lib/hq-history.ts";
 import { matrix, saveCell } from "../src/lib/hq-track.ts";
 import { applyUpdate, parseUpdate } from "../src/lib/hq-update.ts";

@@ -17,6 +17,8 @@
     "@astrojs/svelte": "^9.1.6",
     "@blessedshoh/kit": "workspace:*",
     "astro": "^7.4.12",
+    "mammoth": "1.13.1",
+    "pdfjs-dist": "6.5.438",
     "svelte": "^5.57.3"
   },
   "devDependencies": {
