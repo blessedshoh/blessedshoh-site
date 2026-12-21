@@ -257,6 +257,7 @@ export interface ContactRow extends ContactState {
   email: string;
   linkedin: string;
   connection: string;
+  area: string;
   last_touch: string | null;
 }
 
@@ -268,7 +269,7 @@ export interface Touch {
   summary: string;
 }
 
-const CONTACT_SELECT = `SELECT i.id, i.title, i.organization, i.source, i.status, i.priority, i.details,
+const CONTACT_SELECT = `SELECT i.id, i.title, i.organization, i.source, i.status, i.priority, i.details, i.area,
   COALESCE(c.stage, ${DEFAULT_STAGE("i")}) AS stage, c.follow_up, COALESCE(c.follow_ups_sent, 0) AS follow_ups_sent,
   COALESCE(c.is_referee, 0) AS is_referee, COALESCE(c.email, '') AS email, COALESCE(c.linkedin, '') AS linkedin,
   COALESCE(c.connection, '') AS connection, (SELECT MAX(day) FROM hq_touches t WHERE t.item_id = i.id) AS last_touch
@@ -322,7 +323,8 @@ export const touchStatement = (db: D1Database, itemId: number, t: { day: string;
 /** Logs a message, call or chat and applies the follow-up rules. Returns the new state. */
 export async function logTouch(db: D1Database, who: string, itemId: number, t: { day: string; channel: Channel; direction: "out" | "in"; summary: string }): Promise<ContactState> {
   const now = await mustBeContact(db, itemId);
-  const next = applyTouch(now, t);
+  const { stage, follow_up, follow_ups_sent } = applyTouch(now, t, now.area === "career");
+  const next: ContactState = { stage, follow_up, follow_ups_sent };
   await record(db, who, `${t.direction === "out" ? "Wrote to" : "Heard from"} "${now.title}" (${t.channel}, ${t.day})`, [
     ensureContact(db, itemId),
     touchStatement(db, itemId, t),

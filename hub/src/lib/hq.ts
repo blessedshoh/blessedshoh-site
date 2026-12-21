@@ -117,8 +117,10 @@ const FOLLOW_UP_DAYS = 7;
 /**
  * A message to or from a contact. Writing first sets a follow-up a week later; one more
  * message while still waiting is the follow-up (one, then stop); any reply clears it.
+ * Only career contacts are followed up; for anyone else pass `followUps` as false.
  */
-export function applyTouch(s: ContactState, t: { day: string; direction: "out" | "in" }): ContactState {
+export function applyTouch(s: ContactState, t: { day: string; direction: "out" | "in" }, followUps = true): ContactState {
+  if (!followUps) return { ...applyTouch(s, t), follow_up: null, follow_ups_sent: s.follow_ups_sent };
   const later = addDays(t.day, FOLLOW_UP_DAYS);
   if (t.direction === "in") {
     const stage = s.stage === "to_contact" || s.stage === "sent" || s.stage === "no_reply" ? "replied" : s.stage;
@@ -171,6 +173,8 @@ export interface ItemInput {
   links: string[];
   source_chat: string;
   unconfirmed: 0 | 1;
+  /** Left out: an existing item stays where it is, and a new one starts in career. */
+  area?: string;
 }
 
 export interface ImportedItem extends ItemInput {
@@ -185,6 +189,8 @@ export interface ParsedExport {
 }
 
 const ISO_DAY = /^\d{4}-\d{2}-\d{2}$/;
+/** An area's id, as in /admin/hq/health. */
+export const AREA_ID = /^[a-z][a-z0-9-]{0,39}$/;
 export const EXT_ID = /^[a-z0-9][a-z0-9-]{0,119}$/;
 /** An id for an item added in HQ. The random part keeps two added in the same millisecond apart. */
 export const manualId = () => `manual-${Date.now().toString(36)}-${crypto.randomUUID().slice(0, 8)}`;
@@ -419,6 +425,7 @@ export interface Filters {
   sources: Source[];
   types: ItemType[];
   statuses: Status[];
+  areas?: string[];
   q: string;
   unconfirmed: boolean;
 }
@@ -426,7 +433,9 @@ export interface Filters {
 /** Filters from the query string; unknown values are dropped. Empty means "all". */
 export function filtersFrom(params: URLSearchParams): Filters {
   const pick = <T extends string>(key: string, list: readonly T[]) => [...new Set(params.getAll(key).filter((v): v is T => oneOf(list, v)))];
+  const areas = [...new Set(params.getAll("area").filter((v) => AREA_ID.test(v)))].slice(0, 20);
   return {
+    ...(areas.length > 0 ? { areas } : {}),
     sources: pick("source", SOURCES),
     types: pick("type", TYPES),
     statuses: pick("status", STATUSES),
@@ -441,12 +450,16 @@ export function filterQuery(f: Filters, extra: Record<string, string> = {}): str
   for (const s of f.sources) p.append("source", s);
   for (const t of f.types) p.append("type", t);
   for (const s of f.statuses) p.append("status", s);
+  for (const a of f.areas ?? []) p.append("area", a);
   if (f.q) p.set("q", f.q);
   if (f.unconfirmed) p.set("unconfirmed", "1");
   for (const [k, v] of Object.entries(extra)) p.set(k, v);
   const s = p.toString();
   return s ? `?${s}` : "";
 }
+
+/** "contains q" for LIKE ? ESCAPE '\\'. */
+export const likePattern = (q: string) => `%${q.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
 
 /** A SQL WHERE clause (always valid, "1 = 1" when empty) and its bind values. */
 export function filterWhere(f: Filters, alias = ""): { sql: string; binds: (string | number)[] } {
@@ -461,10 +474,11 @@ export function filterWhere(f: Filters, alias = ""): { sql: string; binds: (stri
   inList("source", f.sources);
   inList("type", f.types);
   inList("status", f.statuses);
+  inList("area", f.areas ?? []);
   if (f.unconfirmed) parts.push(`${col("unconfirmed")} = 1`);
   if (f.q) {
     parts.push(`(${col("title")} LIKE ? ESCAPE '\\' OR ${col("organization")} LIKE ? ESCAPE '\\' OR ${col("details")} LIKE ? ESCAPE '\\' OR ${col("next_action")} LIKE ? ESCAPE '\\')`);
-    const like = `%${f.q.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+    const like = likePattern(f.q);
     binds.push(like, like, like, like);
   }
   return { sql: parts.length > 0 ? parts.join(" AND ") : "1 = 1", binds };
@@ -503,6 +517,7 @@ export function itemFromForm(form: FormData): ItemInput {
     links: cleanLinks(links, "Links"),
     source_chat: get("source_chat").trim().slice(0, 300),
     unconfirmed: form.get("unconfirmed") ? 1 : 0,
+    ...(form.has("area") ? { area: get("area") } : {}),
   };
 }
 

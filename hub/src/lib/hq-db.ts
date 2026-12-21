@@ -41,6 +41,7 @@ export interface HqItem {
   edited_at: string | null;
   created_at: string;
   updated_at: string;
+  area: string;
 }
 
 /** One date on one item, for the dashboard and the calendar. */
@@ -169,31 +170,46 @@ export async function getItem(db: D1Database, id: number): Promise<{ item: HqIte
 
 const editable = (p: ItemInput) => [
   p.type, p.title, p.organization, p.status, p.priority, p.deadline, p.submitted, p.decision, p.event,
-  p.details, p.next_action, JSON.stringify(p.links), p.source_chat, p.unconfirmed,
+  p.details, p.next_action, JSON.stringify(p.links), p.source_chat, p.unconfirmed, p.area ?? null,
 ];
+
+/** Refuses an area that doesn't exist or is archived. */
+export async function mustBeArea(db: D1Database, area: string): Promise<{ id: string; name: string }> {
+  const row = await db.prepare("SELECT id, name, archived FROM hq_areas WHERE id = ?").bind(area).first<{ id: string; name: string; archived: number }>();
+  if (!row) throw new Invalid(`There is no area "${area}" in HQ.`);
+  if (row.archived) throw new Invalid(`The area "${row.name}" is archived.`);
+  return row;
+}
 
 /** Saves an edit (marking it newer than the last import) or adds a manual item. Returns its id. */
 export async function saveItem(db: D1Database, who: string, id: number | null, p: ItemInput): Promise<number> {
   if (id === null) {
+    if (p.area !== undefined) await mustBeArea(db, p.area);
     const [inserted] = await record(db, who, `Added "${p.title}"`, [
       db
         .prepare(
           `INSERT INTO hq_items (source, ext_id, type, title, organization, status, priority, deadline, submitted, decision, event,
-           details, next_action, links, source_chat, unconfirmed, edited_at) VALUES ('manual', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
+           details, next_action, links, source_chat, unconfirmed, area, edited_at) VALUES ('manual', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, 'career'), datetime('now'))
            RETURNING id`,
         )
         .bind(manualId(), ...editable(p)),
     ]);
     return Number((inserted.results[0] as { id: number }).id);
   }
+  if (p.area !== undefined) {
+    const now = await db.prepare("SELECT area FROM hq_items WHERE id = ?").bind(id).first<{ area: string }>();
+    if (now?.area !== p.area) await mustBeArea(db, p.area);
+  }
   await record(db, who, `Edited "${p.title}"`, [
     db
       .prepare(
         `UPDATE hq_items SET type = ?, title = ?, organization = ?, status = ?, priority = ?, deadline = ?, submitted = ?, decision = ?,
-         event = ?, details = ?, next_action = ?, links = ?, source_chat = ?, unconfirmed = ?, edited_at = datetime('now'),
+         event = ?, details = ?, next_action = ?, links = ?, source_chat = ?, unconfirmed = ?, area = COALESCE(?, area), edited_at = datetime('now'),
          updated_at = datetime('now') WHERE id = ?`,
       )
       .bind(...editable(p), id),
+    // Only career contacts are followed up.
+    db.prepare("UPDATE hq_contacts SET follow_up = NULL WHERE item_id = ?1 AND (SELECT area FROM hq_items WHERE id = ?1) != 'career'").bind(id),
   ]);
   return id;
 }

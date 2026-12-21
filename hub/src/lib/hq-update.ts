@@ -8,6 +8,7 @@
 import { noteChange, record as recordChange } from "./hq-history.ts";
 import { logStatement } from "./log.ts";
 import {
+  AREA_ID,
   CELL_STATUSES,
   CHANNELS,
   COLUMN_TYPES,
@@ -94,7 +95,7 @@ export interface ParsedUpdate {
 /** The item columns an update may set, in table order. */
 const ITEM_COLUMNS = [
   "type", "title", "organization", "status", "priority", "deadline", "submitted", "decision", "event",
-  "details", "next_action", "links", "source_chat", "unconfirmed",
+  "details", "next_action", "links", "source_chat", "unconfirmed", "area",
 ] as const satisfies readonly (keyof ItemInput)[];
 const ITEM_KEYS = new Set<string>(["id", "dates", "related_ids", ...ITEM_COLUMNS.filter((c) => c !== "unconfirmed")]);
 const TOP_KEYS = new Set(["hq_update", "source", "generated_at", "items", "touches", "letters", "requirements", "stages", "firms"]);
@@ -147,6 +148,10 @@ function updateItem(raw: unknown): UpdateItem {
     else if (k in dates) f[k] = isoDay(dates[k], `${where}: ${k}`);
   }
   if ("links" in r) f.links = cleanLinks(r.links, where);
+  if ("area" in r) {
+    f.area = String(r.area ?? "");
+    if (!AREA_ID.test(f.area)) throw new Invalid(`${where}: area ${JSON.stringify(r.area)} is not an area's id`);
+  }
   const related = r.related_ids ?? [];
   if (!Array.isArray(related)) throw new Invalid(`${where}: related_ids must be a list`);
   const related_ids = [...new Set(related.map(String))].filter((x) => x && x !== id);
@@ -291,6 +296,7 @@ interface Row {
   ext_id: string;
   type: ItemType;
   title: string;
+  area: string;
 }
 
 const label = (title: string, ext: string) => `"${title}" (${ext})`;
@@ -304,7 +310,7 @@ async function inspect(db: D1Database, u: ParsedUpdate) {
   for (const l of u.letters) refs.add(l.referee).add(l.app);
   for (const c of u.requirements) refs.add(c.doc).add(c.app);
   const { results } = await db
-    .prepare("SELECT id, source, ext_id, type, title FROM hq_items WHERE ext_id IN (SELECT value FROM json_each(?))")
+    .prepare("SELECT id, source, ext_id, type, title, area FROM hq_items WHERE ext_id IN (SELECT value FROM json_each(?))")
     .bind(JSON.stringify([...refs]))
     .all<Row>();
   const same = new Map<string, Row>();
@@ -312,15 +318,24 @@ async function inspect(db: D1Database, u: ParsedUpdate) {
   for (const r of results) (r.source === u.source ? same : other).set(r.ext_id, r);
   const updated = new Map(u.items.map((i) => [i.ext_id, i]));
 
+  const areas = new Set<string>();
+  if (u.items.some((i) => i.fields.area !== undefined)) {
+    const open = await db.prepare("SELECT id FROM hq_areas WHERE archived = 0").all<{ id: string }>();
+    for (const a of open.results) areas.add(a.id);
+  }
+
   const problems: string[] = [];
   const added: string[] = [];
   const changed: string[] = [];
   for (const it of u.items) {
     const row = same.get(it.ext_id);
+    const area = it.fields.area;
     if (row) {
+      if (area !== undefined && area !== row.area) problems.push(`item ${it.ext_id}: its area can only be changed in HQ or with hq_update_item`);
       changed.push(label(it.fields.title ?? row.title, it.ext_id));
       continue;
     }
+    if (area !== undefined && !areas.has(area)) problems.push(`item ${it.ext_id}: there is no area "${area}" in HQ`);
     const missing = (["type", "title", "status"] as const).filter((k) => it.fields[k] === undefined);
     if (missing.length > 0) {
       const elsewhere = other.get(it.ext_id);
@@ -420,6 +435,7 @@ export async function applyUpdate(db: D1Database, who: string, u: ParsedUpdate):
       type: f.type, title: f.title, organization: f.organization ?? "", status: f.status, priority: f.priority ?? "medium",
       deadline: f.deadline ?? null, submitted: f.submitted ?? null, decision: f.decision ?? null, event: f.event ?? null,
       details: f.details ?? "", next_action: f.next_action ?? "", links: f.links ?? [], source_chat: f.source_chat ?? "", unconfirmed: f.unconfirmed ?? 0,
+      area: f.area ?? "career",
     };
     first.push(
       db
@@ -432,7 +448,7 @@ export async function applyUpdate(db: D1Database, who: string, u: ParsedUpdate):
       first.push(
         db
           .prepare("INSERT OR IGNORE INTO hq_contacts (item_id, stage, follow_up, email, linkedin, connection) SELECT id, ?, ?, ?, ?, ? FROM hq_items WHERE source = ? AND ext_id = ?")
-          .bind(stage, stage === "sent" ? (f.deadline ?? null) : null, info.email, info.linkedin, info.connection, u.source, it.ext_id),
+          .bind(stage, stage === "sent" && full.area === "career" ? (f.deadline ?? null) : null, info.email, info.linkedin, info.connection, u.source, it.ext_id),
       );
     }
   }
@@ -463,11 +479,11 @@ export async function applyUpdate(db: D1Database, who: string, u: ParsedUpdate):
     }
     return ids.get(ext)!;
   };
-  const states = new Map<number, ContactState>();
+  const states = new Map<number, ContactState & { area: string }>();
   const stateOf = async (id: number) => {
     if (!states.has(id)) {
       const c = await contactState(db, id);
-      states.set(id, { stage: c!.stage, follow_up: c!.follow_up, follow_ups_sent: c!.follow_ups_sent });
+      states.set(id, { stage: c!.stage, follow_up: c!.follow_up, follow_ups_sent: c!.follow_ups_sent, area: c!.area });
     }
     return states.get(id)!;
   };
@@ -476,13 +492,15 @@ export async function applyUpdate(db: D1Database, who: string, u: ParsedUpdate):
   const byDay = [...u.touches].sort((a, b) => a.day.localeCompare(b.day));
   for (const t of byDay) {
     const id = await idOf(t.contact);
-    const next = applyTouch(await stateOf(id), t);
+    const was = await stateOf(id);
+    const next = { ...applyTouch(was, t, was.area === "career"), area: was.area };
     states.set(id, next);
     second.push(ensureContact(db, id), touchStatement(db, id, t), writeState(db, id, next));
   }
   for (const s of u.stages) {
     const id = await idOf(s.contact);
-    const next = stageChange(await stateOf(id), s.stage);
+    const was = await stateOf(id);
+    const next = { ...stageChange(was, s.stage), area: was.area };
     states.set(id, next);
     second.push(ensureContact(db, id), writeState(db, id, next));
   }
