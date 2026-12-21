@@ -11,6 +11,7 @@ import { handleMcp } from "./mcp.ts";
 
 export interface Env extends AccessEnv {
   DB: D1Database;
+  FILES: R2Bucket;
   OAUTH_KV: KVNamespace;
 }
 
@@ -18,7 +19,7 @@ const ORIGIN = "https://hq-mcp.blessedshoh.dev";
 
 export default new OAuthProvider<Env>({
   apiRoute: "/mcp",
-  apiHandler: { fetch: (request: Request, env: Env) => handleMcp(request, env.DB) },
+  apiHandler: { fetch: (request: Request, env: Env) => handleMcp(request, env) },
   defaultHandler: accessHandler as unknown as ExportedHandler<Env>,
   authorizeEndpoint: "/authorize",
   tokenEndpoint: "/token",

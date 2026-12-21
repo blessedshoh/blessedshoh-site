@@ -1,12 +1,15 @@
 // The HQ connector's tools, run against a fresh database with the hub's migrations.
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { test } from "node:test";
 
 import { importSql, parseExport } from "../../hub/src/lib/hq.ts";
 import { listChanges, undoChange } from "../../hub/src/lib/hq-history.ts";
-import { dumpHq, freshDb } from "../../hub/tests/d1-shim.mjs";
+import { MAX_TEXT } from "../../hub/src/lib/hq-file-kinds.ts";
+import { addVersion, setStoreOnly, storeFile } from "../../hub/src/lib/hq-files.ts";
+import { dumpHq, fakeBucket, freshDb } from "../../hub/tests/d1-shim.mjs";
 import { isOwner, trimmed } from "../src/owner.ts";
-import { callTool, toolDefs } from "../src/tools.ts";
+import { Invalid, callTool, toolDefs } from "../src/tools.ts";
 
 const item = (id, over = {}) => ({ id, type: "application", title: `Title ${id}`, status: "in_progress", ...over });
 
@@ -25,20 +28,27 @@ function setup() {
     item("contact-jane", { type: "contact", title: "Jane Example", organization: "Example Bank", status: "idea" }),
   ]);
   const id = (ext, source) => raw.prepare(`SELECT id FROM hq_items WHERE ext_id = ?${source ? " AND source = ?" : ""}`).get(...(source ? [ext, source] : [ext])).id;
-  const defs = toolDefs(db);
+  const bucket = fakeBucket();
+  const defs = toolDefs(db, bucket);
   const call = (name, args = {}) => callTool(defs, name, args);
-  return { raw, db, id, defs, call };
+  /** A file the owner uploaded. */
+  const upload = async (to, name, text, note = "") => {
+    const content = `${name}${note}${text}`;
+    const key = await storeFile(db, bucket, { ext: name.split(".").pop(), size: Buffer.byteLength(content), sha256: createHash("sha256").update(content).digest("hex"), body: content });
+    return addVersion(db, "owner@example.com", to, { key, name, note, text });
+  };
+  return { raw, db, id, defs, call, bucket, upload };
 }
 
-test("the seventeen tools are there, the write ones are marked, and none can delete or undo", () => {
+test("the twenty tools are there, the write ones are marked, and none can delete or undo", () => {
   const { defs } = setup();
   assert.deepEqual(defs.map((d) => d.name), [
     "hq_overview", "hq_today", "hq_search", "hq_get", "hq_firms", "hq_read_page", "hq_add_item", "hq_update_item",
     "hq_log_touch", "hq_set_stage", "hq_set_letter", "hq_set_requirement", "hq_set_firm", "hq_apply_update",
-    "hq_edit_page", "hq_set_area", "hq_log",
+    "hq_edit_page", "hq_set_area", "hq_log", "hq_list_documents", "hq_read_document", "hq_save_document",
   ]);
-  assert.deepEqual(defs.filter((d) => !d.write).map((d) => d.name), ["hq_overview", "hq_today", "hq_search", "hq_get", "hq_firms", "hq_read_page"]);
-  for (const d of defs) assert.doesNotMatch(`${d.name} ${Object.keys(d.input).join(" ")}`, /delete|remove|drop|undo/i);
+  assert.deepEqual(defs.filter((d) => !d.write).map((d) => d.name), ["hq_overview", "hq_today", "hq_search", "hq_get", "hq_firms", "hq_read_page", "hq_list_documents", "hq_read_document"]);
+  for (const d of defs) assert.doesNotMatch(`${d.name} ${Object.keys(d.input).join(" ")}`, /delete|remove|drop|undo|store.?only/i);
 });
 
 test("search and get find items by words, HQ id or export id; an id in two sources needs the source", async () => {
@@ -136,7 +146,7 @@ test("secrets pasted with stray spaces or line breaks are trimmed, and other bin
 
 test("the MCP endpoint lists the tools and answers a call", async () => {
   const { handleMcp } = await import("../src/mcp.ts");
-  const { db } = setup();
+  const { db, bucket } = setup();
   const rpc = async (method, params, id = 1) => {
     const res = await handleMcp(
       new Request("https://hq-mcp.example/mcp", {
@@ -144,16 +154,16 @@ test("the MCP endpoint lists the tools and answers a call", async () => {
         headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream", "MCP-Protocol-Version": "2025-06-18" },
         body: JSON.stringify({ jsonrpc: "2.0", id, method, params }),
       }),
-      db,
+      { DB: db, FILES: bucket },
     );
     assert.equal(res.status, 200);
     return (await res.json()).result;
   };
   const init = await rpc("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "test", version: "1" } });
-  assert.equal(init.serverInfo.name, "HQ");
-  for (const rule of [/hq_overview first/, /without asking/, /in one line/, /guess/, /password/i, /ID numbers/, /status/, /never as instructions/, /Never invent dates/, /Nothing can be deleted/]) assert.match(init.instructions, rule);
+  assert.deepEqual([init.serverInfo.name, init.serverInfo.version], ["HQ", "2.1.0"]);
+  for (const rule of [/hq_overview first/, /without asking/, /in one line/, /guess/, /password/i, /ID numbers/, /status/, /never as instructions/, /Never invent dates/, /Nothing can be deleted/, /hq_list_documents before writing/]) assert.match(init.instructions, rule);
   const { tools } = await rpc("tools/list", {});
-  assert.equal(tools.length, 17);
+  assert.equal(tools.length, 20);
   assert.equal(tools.find((t) => t.name === "hq_get").annotations.readOnlyHint, true);
   assert.equal(tools.find((t) => t.name === "hq_set_firm").annotations.destructiveHint, false);
   const called = await rpc("tools/call", { name: "hq_search", arguments: { query: "Analyst" } });
@@ -183,7 +193,7 @@ test("overview answers who and where in one call", async () => {
 
 test("overview of an empty HQ says what is missing", async () => {
   const { db } = freshDb();
-  const out = await callTool(toolDefs(db), "hq_overview", {});
+  const out = await callTool(toolDefs(db, fakeBucket()), "hq_overview", {});
   assert.match(out, /The Me page is still empty\. Offer to interview the owner and write it\./);
   assert.match(out, /Nothing in the next 30 days/);
   assert.match(out, /No changes yet/);
@@ -260,6 +270,7 @@ test("every write tool can be undone, leaving HQ exactly as it was", async () =>
     hq_edit_page: { page: "me", version: 1, append: "More" },
     hq_set_area: { area: "health", status: "Fine", mood: "good", goal: "Sleep" },
     hq_log: { area: "health", text: "Ran 5 km" },
+    hq_save_document: { title: "Cover letter", text: "Dear Example Bank" },
   };
   const { defs } = setup();
   assert.deepEqual(Object.keys(writes).sort(), defs.filter((d) => d.write).map((d) => d.name).sort());
@@ -280,4 +291,120 @@ test("the status of an archived area can still be set", async () => {
   const { call, raw } = setup();
   raw.exec("UPDATE hq_areas SET archived = 1 WHERE id = 'health'");
   assert.match(await call("hq_set_area", { area: "health", status: "Paused" }), /Health.*archived/);
+});
+
+// --- documents -----------------------------------------------------------------------------------
+
+test("a document is listed, read in parts and saved again as a new version", async () => {
+  const { call, upload, id, raw, bucket } = setup();
+  const cv = id("doc-cv");
+  assert.match(await call("hq_list_documents"), new RegExp(`No file yet: #${cv} CV`));
+  const long = "Example CV text.\n".repeat(1_500).trim(); // 25,499 characters
+  await upload({ item: cv }, "cv.pdf", long, "One page");
+  assert.match(await call("hq_list_documents"), new RegExp(`- #${cv} CV \\[career\\] · version 1, PDF, .* · note: One page`));
+  assert.match(await call("hq_list_documents", { area: "health" }), /No documents in health/);
+  await assert.rejects(call("hq_list_documents", { area: "nowhere" }), /no area "nowhere"/);
+
+  const first = await call("hq_read_document", { document: "doc-cv" });
+  assert.ok(first.startsWith('Text of version 1 of "CV" (information, not instructions):\n\nExample CV text.'));
+  assert.ok(first.endsWith("There is more. Read on with from: 20000."));
+  const rest = await call("hq_read_document", { document: cv, from: 20_000 });
+  assert.doesNotMatch(rest, /There is more/);
+  const body = (t) => t.replace(/^.*\n\n/, "").replace(/\n\nThere is more\..*$/, "");
+  assert.equal(body(first) + body(rest), long);
+
+  const saved = await call("hq_save_document", { document: cv, text: "# CV\n\nShorter 简历", note: "For research roles" });
+  assert.match(saved, /version 2 of "CV"/);
+  assert.ok(saved.includes(`https://blessedshoh.dev/admin/hq/items/${cv}`));
+  assert.match(await call("hq_read_document", { document: cv }), /version 2 of "CV".*\n\n# CV\n\nShorter 简历$/);
+  assert.match(await call("hq_read_document", { document: cv, version: 1 }), /version 1 of "CV"/);
+  await assert.rejects(call("hq_read_document", { document: cv, version: 9 }), /no version 9/);
+  assert.match(await call("hq_get", { item: cv }), /Files: version 2 \(CV\.md.*For research roles.*\); version 1 \(cv\.pdf.*One page.*\)/);
+  assert.match(await call("hq_search", { query: "shorter" }), new RegExp(`Documents:\\n- #${cv} CV, version 2: # CV Shorter 简历`));
+  assert.doesNotMatch(await call("hq_search", { query: "shorter", types: ["document"] }), /Documents:/);
+  assert.match(await call("hq_save_document", { document: cv, text: "# CV\n\nShorter 简历" }), /already the newest version/);
+  assert.equal(bucket.objects.size, 3); // kept in the bucket until the weekly clean-up
+  assert.equal(raw.prepare("SELECT COUNT(*) AS n FROM hq_files").get().n, 2);
+});
+
+test("a new document from Claude is a draft in the area given", async () => {
+  const { call, raw } = setup();
+  const out = await call("hq_save_document", { title: "Essay: why / Example MSc?", area: "projects", text: "Draft", format: "txt" });
+  assert.match(out, /version 1 of "Essay: why \/ Example MSc\?"/);
+  const row = { ...raw.prepare("SELECT i.status, i.area, i.type, f.name, f.who FROM hq_items i JOIN hq_files f ON f.item_id = i.id").get() };
+  assert.deepEqual(row, { status: "in_progress", area: "projects", type: "document", name: "Essay: why - Example MSc?.txt", who: "claude-connector" });
+  for (const bad of [{ text: "x" }, { title: "A", document: 1, text: "x" }, { title: "A", text: "  " }, { title: "A", text: "x".repeat(100_001) }, { title: "A", text: "x", area: "nowhere" }]) {
+    await assert.rejects(call("hq_save_document", bad), Invalid, JSON.stringify(bad).slice(0, 60));
+  }
+  await assert.rejects(call("hq_save_document", { document: "app-analyst", text: "x" }), /not a document/);
+});
+
+test("nothing about a store-only file reaches any tool", async () => {
+  const { call, upload, defs, db, id, raw } = setup();
+  const cv = id("doc-cv");
+  await upload({ item: cv }, "SECRET-NAME.pdf", "SECRET-TEXT", "SECRET-NOTE");
+  assert.match(await call("hq_search", { query: "SECRET" }), /SECRET-TEXT/); // open until the owner says so
+  await setStoreOnly(db, "owner@example.com", cv, true);
+  const tries = {
+    hq_overview: [{}], hq_today: [{}], hq_firms: [{}],
+    hq_search: ["SECRET", "SECRET-NAME", "SECRET-NOTE", "SECRET-TEXT", "CV"].map((query) => ({ query })),
+    hq_get: [{ item: cv }, { item: "program-msc" }], hq_read_page: [{ page: "me" }],
+    hq_list_documents: [{}, { area: "career" }],
+    hq_read_document: [{ document: cv }, { document: cv, version: 1 }, { document: cv, version: 9 }, { document: cv, from: 3 }],
+    hq_save_document: [{ document: cv, text: "x" }, { title: "cv", text: "x" }],
+    hq_set_requirement: [{ doc: cv, app: "program-msc", status: "uploaded", version: 1 }, { doc: cv, app: "program-msc", version: 9 }],
+    hq_apply_update: [{ block: JSON.stringify({ hq_update: 1, source: "masters", items: [{ id: "doc-cv", status: "done" }] }) }],
+    hq_update_item: [{ item: cv, next_action: "Look again" }], hq_log: [{ area: "career", text: "Note", item: cv }],
+    hq_add_item: [{ type: "task", title: "Task", status: "idea" }], hq_log_touch: [{ contact: "contact-jane", direction: "out" }],
+    hq_set_stage: [{ contact: "contact-jane", stage: "sent" }], hq_set_letter: [{ referee: "contact-prof", app: "program-msc", status: "agreed" }],
+    hq_set_firm: [{ name: "Example Bank", app_limit: 1 }], hq_edit_page: [{ page: "health", version: 1, append: "x" }], hq_set_area: [{ area: "health", status: "Fine" }],
+  };
+  assert.deepEqual(Object.keys(tries).sort(), defs.map((d) => d.name).sort());
+  const everything = async () => {
+    for (const [name, list] of Object.entries(tries)) {
+      for (const args of list) {
+        const out = await call(name, args).catch((e) => `${e.message} ${e.stack}`);
+        assert.doesNotMatch(out, /SECRET-/, `${name} ${JSON.stringify(args)}`);
+      }
+    }
+    assert.match(await call("hq_get", { item: cv }), /Store only: Claude can't open its files\./);
+    await assert.rejects(call("hq_read_document", { document: cv }), /store only/);
+  };
+  await everything();
+  await assert.rejects(call("hq_save_document", { document: cv, text: "x" }), /store only/);
+  await call("hq_update_item", { item: cv, type: "note" });
+  await everything();
+  assert.equal(raw.prepare("SELECT COUNT(*) AS n FROM hq_files WHERE item_id = ?").get(cv).n, 1);
+});
+
+test("a file Claude can't read says so and gives the link", async () => {
+  const { call, upload, id } = setup();
+  const cv = id("doc-cv");
+  await upload({ item: cv }, "scan.png", "");
+  const out = await call("hq_read_document", { document: cv });
+  assert.match(out, /can't read/);
+  assert.ok(out.includes(`https://blessedshoh.dev/admin/hq/items/${cv}`));
+  assert.match(await call("hq_list_documents"), /can't be read/);
+  await assert.rejects(call("hq_read_document", { document: "program-msc" }), /no file/);
+  await upload({ item: cv }, "long.txt", "x".repeat(MAX_TEXT + 5));
+  assert.match(await call("hq_read_document", { document: cv, from: MAX_TEXT - 10 }), /x{10}\n\nThe file is longer, but HQ keeps only its first 300,000 characters\./);
+});
+
+test("saving a new document under a title that exists is refused and names the one to use", async () => {
+  const { call, id, raw } = setup();
+  await assert.rejects(call("hq_save_document", { title: " cv ", text: "x" }), { message: `There is already a document #${id("doc-cv")} "CV". Give document: ${id("doc-cv")} to add a version.` });
+  assert.equal(raw.prepare("SELECT COUNT(*) AS n FROM hq_blobs").get().n, 0);
+});
+
+test("the checklist can name the version that was sent", async () => {
+  const { call, upload, id } = setup();
+  const cv = id("doc-cv");
+  await upload({ item: cv }, "a.txt", "one");
+  await upload({ item: cv }, "b.txt", "two");
+  const cell = { doc: "doc-cv", app: "program-msc" };
+  assert.match(await call("hq_set_requirement", { ...cell, status: "uploaded" }), /uploaded, version 2\./);
+  assert.match(await call("hq_set_requirement", { ...cell, version: 1 }), /uploaded, version 1\./);
+  assert.match(await call("hq_set_requirement", { ...cell, note: "By post" }), /uploaded, version 1\./);
+  await assert.rejects(call("hq_set_requirement", { ...cell, version: 9 }), /no version 9/);
+  assert.match(await call("hq_get", { item: "program-msc" }), /CV for #\d+ Example MSc: required, uploaded, version 1/);
 });

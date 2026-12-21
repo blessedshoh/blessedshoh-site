@@ -16,6 +16,8 @@
       "migrations_dir": "../hub/migrations"
     }
   ],
+  // The hub's documents. The tools read their text from the database and only add files here.
+  "r2_buckets": [{ "binding": "FILES", "bucket_name": "blessedshoh-hq-files" }],
   // OAuth clients, grants and tokens (stored hashed and encrypted by the library). Wrangler
   // creates the namespace on the first deploy.
   "kv_namespaces": [{ "binding": "OAUTH_KV" }],
