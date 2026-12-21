@@ -1,6 +1,6 @@
 # HQ phase 3: a whole-life HQ
 
-Date: 2026-12-22. Status: waiting for the owner's approval.
+Date: 2026-12-22. Status: approved by the owner on 2026-12-22.
 
 Marked **(call)** below: a choice made in this document, not by the owner. Everything else is the owner's answer or follows from the code.
 
@@ -84,8 +84,8 @@ hq_areas      id (slug), name, position, goal, status_line,
 hq_items      + area  (default 'career')
 hq_pages      slug, area (null for Me), title, body (markdown, up to 50,000 characters), version, updated_at
 hq_journal    id, day, area, text, milestone (0/1), item_id (nullable), who, created_at
-hq_history    id, at, who, via: chat | sweep | site, batch, area, summary,
-              target (table and key), before (JSON or null), after (JSON or null), undone_at
+hq_history    id, batch, at, who, via: chat | sweep | site, area, summary, undone_at
+hq_history_rows  batch, table, key, before (JSON or null), after (JSON or null)
 hq_state      key, value   -- last history id the owner has seen, last sweep
 ```
 
@@ -136,11 +136,11 @@ Claude changed Example School to interview      from a chat     [ Undo ]
 
 ### Review and undo
 
-- Every write made through the connector adds a `hq_history` row in the same database batch as the write. That covers items, contact stages and touches, letters, checklist cells, firms, areas, pages and journal entries.
+- Every write made through the connector is recorded in the same database batch as the write: one `hq_history` entry, and one row for each record it changed. That covers items, contact stages and touches, letters, checklist cells, firms, areas, pages and journal entries.
 - Edits made on the site are recorded too, so Recent is the full story. They aren't counted as new.
 - A full import on the Import page is recorded as one line without undo, as it is today: it can touch hundreds of items, and its preview is the check.
-- One call that changes several records shares a `batch` and is undone as a whole.
-- **Undo restores `before`,** but only if the record still matches `after`. If it has changed since, HQ refuses and shows both versions. Undoing something Claude created removes it.
+- One call that changes several records is one entry, and is undone as a whole.
+- **Undo restores `before`,** but only if the record still matches `after`. If it has changed since, HQ refuses and shows both versions. Undoing something Claude created removes it, unless something else was added to it since.
 - **Undo is only on the site.** It isn't a connector tool, because undoing a creation is a deletion.
 - **(call)** History older than 180 days is cleared by the weekly job.
 
