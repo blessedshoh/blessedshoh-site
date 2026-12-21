@@ -37,8 +37,11 @@ function setup() {
 const recording = (raw) => raw.prepare("SELECT value FROM hq_state WHERE key = 'recording'").get()?.value ?? "";
 const col = (table, name) => HISTORY_TABLES[table].columns.indexOf(name);
 
-test("the migration's triggers are the ones the code describes", () => {
-  assert.ok(migration("0005_hq_areas.sql").replace(/\r\n/g, "\n").includes(historyTriggersSql()));
+test("the database's triggers are the ones the code describes", () => {
+  const { raw } = freshDb();
+  const flat = (sql) => sql.replace(/\r\n/g, "\n").replace(/;?\s*$/, "");
+  const live = raw.prepare("SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'hq_%'").all().map((r) => flat(r.sql));
+  assert.deepEqual(live.sort(), historyTriggersSql().split(/(?=^CREATE TRIGGER)/m).map(flat).sort());
 });
 
 test("every table's recorded columns are its real columns, within D1's 32 arguments", () => {

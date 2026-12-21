@@ -1,7 +1,7 @@
 // HQ's history: every write is recorded with what it changed, so Claude can save on its own
 // and the owner can review and undo.
 //
-// The before and after of each row are taken by triggers (migration 0005), so no write has to
+// The before and after of each row are taken by triggers (migrations 0005 and 0006), so no write has to
 // remember to do it. The triggers run only while hq_state.recording holds a batch id, which
 // record() sets and clears inside the same database batch as the write.
 
@@ -20,19 +20,22 @@ export const HISTORY_TABLES: Record<string, { key: string[]; columns: string[] }
     ],
   },
   hq_contacts: { key: ["item_id"], columns: ["item_id", "stage", "is_referee", "email", "linkedin", "connection", "follow_up", "follow_ups_sent", "updated_at"] },
+  hq_documents: { key: ["item_id"], columns: ["item_id", "store_only"] },
+  // A file's text lives in hq_blobs, which isn't recorded: the history would copy it.
+  hq_files: { key: ["id"], columns: ["id", "item_id", "number", "key", "name", "note", "who", "created_at"] },
   hq_touches: { key: ["id"], columns: ["id", "item_id", "day", "channel", "direction", "summary", "created_at"] },
   hq_letters: {
     key: ["referee_id", "app_id"],
     columns: ["referee_id", "app_id", "status", "due", "requested_on", "reminded_on", "submitted_on", "note", "updated_at"],
   },
-  hq_requirements: { key: ["doc_id", "app_id"], columns: ["doc_id", "app_id", "requirement", "status", "note", "updated_at"] },
+  hq_requirements: { key: ["doc_id", "app_id"], columns: ["doc_id", "app_id", "requirement", "status", "note", "updated_at", "file_id"] },
   hq_firms: { key: ["name"], columns: ["name", "app_limit", "used_outside", "sponsorship", "notes", "updated_at"] },
   hq_links: { key: ["from_item", "to_item"], columns: ["from_item", "to_item"] },
   hq_pages: { key: ["slug"], columns: ["slug", "area", "title", "body", "version", "updated_at"] },
   hq_journal: { key: ["id"], columns: ["id", "day", "area", "text", "milestone", "item_id", "who", "created_at"] },
 };
 
-/** The triggers in migration 0005. A test keeps the two the same. */
+/** The triggers migrations 0005 and 0006 make. A test keeps the two the same. */
 export function historyTriggersSql(): string {
   const array = (alias: string, names: string[]) => `json_array(${names.map((n) => `${alias}.${n}`).join(", ")})`;
   const recording = "(SELECT value FROM hq_state WHERE key = 'recording')";
@@ -77,6 +80,8 @@ const ROW_AREA = `CASE r.tbl
   WHEN 'hq_journal' THEN ${at("hq_journal", "area")}
   WHEN 'hq_firms' THEN 'career'
   WHEN 'hq_contacts' THEN ${itemArea("hq_contacts", "item_id")}
+  WHEN 'hq_documents' THEN ${itemArea("hq_documents", "item_id")}
+  WHEN 'hq_files' THEN ${itemArea("hq_files", "item_id")}
   WHEN 'hq_touches' THEN ${itemArea("hq_touches", "item_id")}
   WHEN 'hq_letters' THEN ${itemArea("hq_letters", "referee_id")}
   WHEN 'hq_requirements' THEN ${itemArea("hq_requirements", "doc_id")}
@@ -256,8 +261,10 @@ const POINTERS: { parent: string; when: (c: RowChange) => boolean; children: [ta
     children: [
       ["hq_contacts", "item_id"], ["hq_touches", "item_id"], ["hq_letters", "referee_id"], ["hq_letters", "app_id"],
       ["hq_requirements", "doc_id"], ["hq_requirements", "app_id"], ["hq_links", "from_item"], ["hq_links", "to_item"], ["hq_journal", "item_id"],
+      ["hq_documents", "item_id"], ["hq_files", "item_id"],
     ],
   },
+  { parent: "hq_files", when: added, children: [["hq_requirements", "file_id"]] },
   { parent: "hq_areas", when: added, children: [["hq_items", "area"], ["hq_pages", "area"], ["hq_journal", "area"]] },
   { parent: "hq_contacts", when: added, children: [["hq_touches", "item_id"]] },
   { parent: "hq_contacts", when: (c) => c.after?.is_referee === 1 && c.before?.is_referee !== 1, children: [["hq_letters", "referee_id"]] },

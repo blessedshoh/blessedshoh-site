@@ -1,6 +1,7 @@
 // The part of D1's API the hub uses (prepare / bind / all / first / run / batch), over Node's
 // built-in SQLite, so HQ's database code runs unchanged against the real migrations.
 // Shared by the hub's tests and the HQ connector's tests.
+import { createHash } from "node:crypto";
 import { readFileSync, readdirSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 
@@ -51,6 +52,30 @@ export function freshDb(names = readdirSync(MIGRATIONS).filter((n) => n.endsWith
   raw.exec("PRAGMA foreign_keys = ON;");
   for (const name of names) raw.exec(migration(name));
   return { raw, db: d1(raw) };
+}
+
+/** An in-memory stand-in for the R2 bucket, checking the checksum as R2 does. `objects` maps a key to { bytes, options }. */
+export function fakeBucket() {
+  const objects = new Map();
+  return {
+    objects,
+    async put(key, body, options = {}) {
+      const bytes = new Uint8Array(await new Response(body).arrayBuffer());
+      if (options.sha256) {
+        const sum = createHash("sha256").update(bytes).digest("hex");
+        if (sum !== options.sha256) throw new Error("put: The SHA-256 checksum you specified did not match what we received. (10037)");
+      }
+      objects.set(key, { bytes, options });
+      return { key, size: bytes.length };
+    },
+    async get(key) {
+      const found = objects.get(key);
+      return found ? { key, size: found.bytes.length, body: new Response(found.bytes).body } : null;
+    },
+    async delete(keys) {
+      for (const key of [keys].flat()) objects.delete(key);
+    },
+  };
 }
 
 /** Every recorded HQ table's rows, to compare before and after. A page's version only ever goes up, so it is left out. */
