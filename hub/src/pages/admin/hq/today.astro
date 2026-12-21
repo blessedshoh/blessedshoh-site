@@ -1,11 +1,11 @@
 ---
-// HQ Today: the daily digest as a page. Everything due, overdue or waiting on you, the same
-// list the 08:00 email is made from (the page also shows what the email leaves out).
+// HQ Today: everything due, overdue or waiting on you.
 import "../../../styles/hq.css";
 import { env } from "cloudflare:workers";
 import HqNav from "../../../components/HqNav.astro";
 import Admin from "../../../layouts/Admin.astro";
-import { SECTIONS, buildDigest, lastDigest, sendDigest, type DigestEntry } from "../../../lib/hq-digest.ts";
+import { SECTIONS, buildDigest, type DigestEntry } from "../../../lib/hq-digest.ts";
+import { lastEmail, sendHqEmail } from "../../../lib/hq-email.ts";
 import { logTouch, setStage } from "../../../lib/hq-track.ts";
 import { filtersFrom, formatDay, todayIn } from "../../../lib/hq.ts";
 import { Invalid } from "../../../lib/validate.ts";
@@ -16,7 +16,7 @@ const who = Astro.locals.admin ?? "";
 let problem: string | null = null;
 
 const SENT: Record<string, string> = {
-  sent: "Today's email is on its way.",
+  sent: "The weekly email is on its way.",
   "not-configured": "Email isn't set up yet: turn on Email Routing and set the HQ_EMAIL_TO secret (see the setup notes).",
 };
 
@@ -26,7 +26,7 @@ if (Astro.request.method === "POST") {
   const id = Number(form.get("id"));
   try {
     if (action === "send") {
-      const result = await sendDigest(env, today, { manual: true });
+      const result = await sendHqEmail(env, today, { manual: true });
       return Astro.redirect(`/admin/hq/today?sent=${result}`, 303);
     }
     if (!Number.isInteger(id) || id <= 0) throw new Invalid("That contact could not be found.");
@@ -41,19 +41,19 @@ if (Astro.request.method === "POST") {
 }
 
 const d = await buildDigest(env.DB, today);
-const last = await lastDigest(env.DB);
+const last = await lastEmail(env.DB);
 const total = SECTIONS.reduce((n, [key]) => n + d[key].length, 0);
 const sentParam = Astro.url.searchParams.get("sent");
 const notice = sentParam ? (SENT[sentParam] ?? null) : Astro.url.searchParams.get("done") ? "Saved." : null;
 if (sentParam === "not-configured") problem = SENT["not-configured"];
 const HINTS: Record<string, string> = {
-  overdue: "Open items whose deadline has passed. The email lists high priority in full and counts the rest.",
-  comingUp: "The next 14 days. The email mentions each one 14, 7, 3 and 1 days before.",
+  overdue: "Open items whose deadline passed in the last 30 days.",
+  comingUp: "The next 14 days. An email warns you 3 days and 1 day before something closes.",
   followUps: "A week since you wrote with no reply. One follow-up, then stop.",
-  letters: "Letters not in yet, due within 14 days. The email nudges at 14 and 5 days, then daily once late.",
+  letters: "Letters not in yet, due within 14 days.",
   testsWaiting: "Online tests or interviews invited more than two days ago.",
   lastSlots: "Firms where one application slot is left and another application is being prepared.",
-  goneQuiet: "Followed up once and still nothing. Mark them no reply and move on. Not in the email.",
+  goneQuiet: "Followed up once and still nothing. Mark them no reply and move on.",
 };
 const late = (e: DigestEntry) => e.day !== null && e.day < today;
 ---
@@ -65,18 +65,12 @@ const late = (e: DigestEntry) => e.day !== null && e.day < today;
     <p class="lead">{formatDay(today)} in Shanghai · {total === 0 ? "nothing needs you today" : `${total} ${total === 1 ? "thing" : "things"} to look at`}</p>
     <form method="post" class="send">
       <input type="hidden" name="action" value="send" />
-      <span class="help">{last ? `Last daily email: ${formatDay(last.day, true)}` : "No daily email sent yet"} · every day at 08:00</span>
-      <button class="btn" type="submit">Send today's email now</button>
+      <span class="help">{last ? `Last email: ${formatDay(last.day, true)}` : "No email sent yet"} · Sundays at 08:00, and before a deadline</span>
+      <button class="btn" type="submit">Send the weekly email now</button>
     </form>
   </div>
 
-  {d.sunday && (
-    <section class="panel sunday">
-      <strong>Sunday review.</strong> Open the <a href="/admin/hq/board">board</a> and move anything that changed this week.
-    </section>
-  )}
-
-  {total === 0 && !d.sunday && <p class="empty">Nothing is overdue, due soon or waiting on you.</p>}
+  {total === 0 && <p class="empty">Nothing is overdue, due soon or waiting on you.</p>}
 
   {SECTIONS.filter(([key]) => d[key].length > 0).map(([key, label]) => (
     <section class="panel" id={key}>
@@ -84,7 +78,7 @@ const late = (e: DigestEntry) => e.day !== null && e.day < today;
       <p class="help">{HINTS[key] ?? ""}</p>
       <ul class="hq-list">
         {d[key].map((e) => (
-          <li class:list={{ quiet: !e.inEmail }}>
+          <li>
             <a class="title" href={e.href}><span class={`hq-prio ${e.priority}`} />{e.title}</a>
             <span class:list={["side", "hq-due", { late: key === "overdue" || (key === "letters" && late(e)) || key === "followUps", soon: key === "dueToday" }]}>{e.note}</span>
             <span class="sub">
@@ -103,7 +97,6 @@ const late = (e: DigestEntry) => e.day !== null && e.day < today;
                   <button class="btn" type="submit">Followed up today</button>
                 </form>
               )}
-              {!e.inEmail && key !== "goneQuiet" && <span class="help"> · not in today's email</span>}
             </span>
           </li>
         ))}
@@ -144,11 +137,5 @@ const late = (e: DigestEntry) => e.day !== null && e.day < today;
   .act .btn {
     font-size: 12px;
     padding: 3px 8px;
-  }
-  li.quiet .title {
-    color: var(--soft);
-  }
-  .sunday {
-    border-left: 3px solid var(--accent);
   }
 </style>

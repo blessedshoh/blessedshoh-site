@@ -191,7 +191,6 @@ export function toolDefs(db: D1Database, who = "claude-connector"): ToolDef[] {
           out.push("", `${label}:`);
           for (const e of d[key]) out.push(`- ${e.id ? `#${e.id} ` : ""}${e.title}${e.organization ? ` (${e.organization})` : ""}: ${e.note}`);
         }
-        if (d.sunday) out.push("", "Sunday: time for the weekly review of the board.");
         if (out.length === 1) out.push("Nothing is overdue, due soon or waiting.");
         out.push("", `${HQ_BASE}/admin/hq/today`);
         return out.join("\n");
