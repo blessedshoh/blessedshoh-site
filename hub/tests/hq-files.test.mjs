@@ -2,7 +2,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
+import { createHash } from "node:crypto";
+
 import { deleteItem } from "../src/lib/hq-db.ts";
+import { FILE_TYPES, MAX_BYTES, MAX_TEXT, addVersion, extOf, setStoreOnly, storeFile } from "../src/lib/hq-files.ts";
 import { record, undoChange } from "../src/lib/hq-history.ts";
 import { importSql, parseExport } from "../src/lib/hq.ts";
 import { Invalid } from "../src/lib/validate.ts";
@@ -97,4 +100,110 @@ test("a file's text is never copied into the history", async () => {
   await deleteItem(s.db, OWNER, s.id("cv"));
   assert.ok(s.all("SELECT before, after FROM hq_history_rows").length > 1);
   assert.ok(!JSON.stringify(s.all("SELECT before, after FROM hq_history_rows")).includes("SECRET-TEXT"));
+});
+
+const sha = (text) => createHash("sha256").update(text).digest("hex");
+/** Stores `content` and adds it as a version, as an upload does. */
+async function put(s, to, content, over = {}) {
+  const name = over.name ?? "cv.txt";
+  const key = await storeFile(s.db, s.bucket, { ext: extOf(name), size: Buffer.byteLength(content), sha256: sha(content), body: new Response(content).body });
+  return addVersion(s.db, over.who ?? OWNER, to, { key, name, note: over.note, text: over.text ?? content });
+}
+const entries = (s) => s.all("SELECT summary FROM hq_history ORDER BY id").map((e) => e.summary);
+
+test("only the listed kinds of file are taken", () => {
+  assert.equal(extOf("CV.PDF"), "pdf");
+  assert.equal(extOf("my.notes.md"), "md");
+  for (const name of ["a.html", "a.svg", "a", "a.exe", ".pdf", ""]) assert.throws(() => extOf(name), Invalid, name);
+  assert.deepEqual(Object.keys(FILE_TYPES).sort(), ["doc", "docx", "gif", "heic", "jpeg", "jpg", "md", "pdf", "png", "txt", "webp"]);
+  assert.equal(FILE_TYPES.md.mime, "text/plain; charset=utf-8");
+  assert.deepEqual(Object.keys(FILE_TYPES).filter((e) => !FILE_TYPES[e].inline).sort(), ["doc", "docx", "heic"]);
+});
+
+test("a file is noted before it is stored, so a failed upload can be cleaned up", async () => {
+  const s = setup();
+  const file = { ext: "txt", size: 1, sha256: sha("x"), body: "x" };
+  const down = { ...s.bucket, put: async () => { throw new Error("network"); } };
+  await assert.rejects(storeFile(s.db, down, file), (e) => e instanceof Invalid && /didn't arrive/.test(e.message));
+  await assert.rejects(storeFile(s.db, s.bucket, { ...file, sha256: sha("y") }), Invalid);
+  await assert.rejects(storeFile(s.db, s.bucket, { ...file, size: 2 }), Invalid);
+  assert.equal(s.all("SELECT * FROM hq_blobs").length, 3);
+  for (const bad of [{ size: 0 }, { size: MAX_BYTES + 1 }, { size: 1.5 }, { sha256: "abc" }, { ext: "html" }]) {
+    await assert.rejects(storeFile(s.db, s.bucket, { ...file, ...bad }), Invalid, JSON.stringify(bad));
+  }
+  assert.equal(s.all("SELECT * FROM hq_blobs").length, 3); // refused before anything was written
+});
+
+test("versions count up and are never overwritten", async () => {
+  const s = setup();
+  assert.deepEqual((await put(s, { item: s.id("cv") }, "one")).number, 1);
+  const two = await put(s, { item: s.id("cv") }, "two", { note: "Shorter" });
+  assert.deepEqual([two.item, two.number, two.same], [s.id("cv"), 2, false]);
+  assert.equal(s.bucket.objects.size, 2);
+  assert.deepEqual(s.all("SELECT number, name, note, who FROM hq_files ORDER BY number"), [
+    { number: 1, name: "cv.txt", note: "", who: OWNER }, { number: 2, name: "cv.txt", note: "Shorter", who: OWNER },
+  ]);
+  assert.deepEqual(entries(s), ['Added version 1 of "CV"', 'Added version 2 of "CV"']);
+});
+
+test("a new document and its first file are one change", async () => {
+  const s = setup();
+  const before = dumpHq(s.raw);
+  const { item, number } = await put(s, { title: " Passport scan ", area: "health", storeOnly: true }, "x");
+  assert.equal(number, 1);
+  assert.deepEqual(s.all("SELECT type, title, status, area FROM hq_items WHERE id = ?", item), [{ type: "document", title: "Passport scan", status: "done", area: "health" }]);
+  assert.deepEqual(s.all("SELECT * FROM hq_documents"), [{ item_id: item, store_only: 1 }]);
+  assert.deepEqual(entries(s), ['Added the document "Passport scan"']);
+  await undoChange(s.db, OWNER, s.lastBatch());
+  assert.deepEqual(dumpHq(s.raw), before);
+  for (const bad of [{ title: " " }, { title: "x".repeat(301) }, { title: "X", area: "nowhere" }]) await assert.rejects(put(s, bad, "y"), Invalid);
+});
+
+test("the same file twice in a row adds nothing", async () => {
+  const s = setup();
+  const first = await put(s, { item: s.id("cv") }, "one");
+  assert.deepEqual(await put(s, { item: s.id("cv") }, "one"), { ...first, same: true });
+  assert.equal(entries(s).length, 1);
+  await put(s, { item: s.id("cv") }, "two");
+  assert.equal((await put(s, { item: s.id("cv") }, "one")).number, 3); // going back to an old one is a new version
+});
+
+test("text is cut at the limit and says so; no text means Claude can't read it", async () => {
+  const s = setup();
+  const state = (n) => s.all("SELECT b.text, b.text_state FROM hq_files f JOIN hq_blobs b ON b.key = f.key WHERE f.number = ?", n)[0];
+  await put(s, { item: s.id("cv") }, "a", { text: "x".repeat(MAX_TEXT + 1) });
+  assert.deepEqual([state(1).text.length, state(1).text_state], [MAX_TEXT, "cut"]);
+  await put(s, { item: s.id("cv") }, "b", { text: "x".repeat(MAX_TEXT - 1) + "\u{1F600}" });
+  assert.deepEqual([state(2).text, state(2).text_state], ["x".repeat(MAX_TEXT - 1), "cut"]);
+  await put(s, { item: s.id("cv") }, "c", { text: " \n " });
+  assert.deepEqual(state(3), { text: "", text_state: "none" });
+  await put(s, { item: s.id("cv") }, "d", { text: "Read me" });
+  assert.deepEqual(state(4), { text: "Read me", text_state: "ok" });
+});
+
+test("a version needs a document, a stored file, and a key used once", async () => {
+  const s = setup();
+  await assert.rejects(put(s, { item: s.id("task") }, "x"), Invalid);
+  await assert.rejects(put(s, { item: 99999 }, "x"), Invalid);
+  const file = { name: "cv.txt", text: "x" };
+  await assert.rejects(addVersion(s.db, OWNER, { item: s.id("cv") }, { ...file, key: "nope" }), Invalid);
+  await put(s, { item: s.id("cv") }, "x");
+  const { key } = s.all("SELECT key FROM hq_files")[0];
+  await assert.rejects(addVersion(s.db, OWNER, { item: s.id("essay") }, { ...file, key }), Invalid);
+  await assert.rejects(put(s, { item: s.id("cv") }, "z", { note: "n".repeat(501) }), Invalid);
+  assert.equal(s.all("SELECT * FROM hq_files").length, 1);
+});
+
+test("store only is a recorded switch on a document", async () => {
+  const s = setup();
+  const before = dumpHq(s.raw);
+  await setStoreOnly(s.db, OWNER, s.id("cv"), true);
+  assert.deepEqual(s.all("SELECT * FROM hq_documents"), [{ item_id: s.id("cv"), store_only: 1 }]);
+  assert.deepEqual(entries(s), ['"CV" is now store only']);
+  await undoChange(s.db, OWNER, s.lastBatch());
+  assert.deepEqual(dumpHq(s.raw), before);
+  await setStoreOnly(s.db, OWNER, s.id("cv"), true);
+  await setStoreOnly(s.db, OWNER, s.id("cv"), false);
+  assert.equal(entries(s).at(-1), 'Claude can read "CV" again');
+  await assert.rejects(setStoreOnly(s.db, OWNER, s.id("task"), true), Invalid);
 });

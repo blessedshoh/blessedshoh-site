@@ -37,7 +37,7 @@ async function itemOf(db: D1Database, id: number) {
   return db.prepare("SELECT id, type, title, status, deadline FROM hq_items WHERE id = ?").bind(id).first<{ id: number; type: string; title: string; status: Status; deadline: string | null }>();
 }
 
-async function mustBe(db: D1Database, id: number, types: readonly string[], what: string) {
+export async function mustBe(db: D1Database, id: number, types: readonly string[], what: string) {
   const it = await itemOf(db, id);
   if (!it) throw new Invalid(`Item ${id} was not found.`);
   if (!types.includes(it.type)) throw new Invalid(`"${it.title}" is not ${what}.`);
