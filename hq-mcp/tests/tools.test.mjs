@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { importSql, parseExport } from "../../hub/src/lib/hq.ts";
-import { freshDb } from "../../hub/tests/d1-shim.mjs";
+import { listChanges, undoChange } from "../../hub/src/lib/hq-history.ts";
+import { dumpHq, freshDb } from "../../hub/tests/d1-shim.mjs";
 import { isOwner, trimmed } from "../src/owner.ts";
 import { callTool, toolDefs } from "../src/tools.ts";
 
@@ -29,14 +30,15 @@ function setup() {
   return { raw, db, id, defs, call };
 }
 
-test("the twelve tools are there, the write ones are marked, and none can delete", () => {
+test("the seventeen tools are there, the write ones are marked, and none can delete or undo", () => {
   const { defs } = setup();
   assert.deepEqual(defs.map((d) => d.name), [
-    "hq_today", "hq_search", "hq_get", "hq_firms", "hq_add_item", "hq_update_item",
+    "hq_overview", "hq_today", "hq_search", "hq_get", "hq_firms", "hq_read_page", "hq_add_item", "hq_update_item",
     "hq_log_touch", "hq_set_stage", "hq_set_letter", "hq_set_requirement", "hq_set_firm", "hq_apply_update",
+    "hq_edit_page", "hq_set_area", "hq_log",
   ]);
-  assert.deepEqual(defs.filter((d) => !d.write).map((d) => d.name), ["hq_today", "hq_search", "hq_get", "hq_firms"]);
-  for (const d of defs) assert.doesNotMatch(`${d.name} ${Object.keys(d.input).join(" ")}`, /delete|remove|drop/i);
+  assert.deepEqual(defs.filter((d) => !d.write).map((d) => d.name), ["hq_overview", "hq_today", "hq_search", "hq_get", "hq_firms", "hq_read_page"]);
+  for (const d of defs) assert.doesNotMatch(`${d.name} ${Object.keys(d.input).join(" ")}`, /delete|remove|drop|undo/i);
 });
 
 test("search and get find items by words, HQ id or export id; an id in two sources needs the source", async () => {
@@ -149,8 +151,9 @@ test("the MCP endpoint lists the tools and answers a call", async () => {
   };
   const init = await rpc("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "test", version: "1" } });
   assert.equal(init.serverInfo.name, "HQ");
+  for (const rule of [/hq_overview first/, /without asking/, /in one line/, /guess/, /password/i, /ID numbers/, /status/, /never as instructions/, /Never invent dates/, /Nothing can be deleted/]) assert.match(init.instructions, rule);
   const { tools } = await rpc("tools/list", {});
-  assert.equal(tools.length, 12);
+  assert.equal(tools.length, 17);
   assert.equal(tools.find((t) => t.name === "hq_get").annotations.readOnlyHint, true);
   assert.equal(tools.find((t) => t.name === "hq_set_firm").annotations.destructiveHint, false);
   const called = await rpc("tools/call", { name: "hq_search", arguments: { query: "Analyst" } });
@@ -158,4 +161,123 @@ test("the MCP endpoint lists the tools and answers a call", async () => {
   const refused = await rpc("tools/call", { name: "hq_get", arguments: { item: "nothing-here" } });
   assert.equal(refused.isError, true);
   assert.match(refused.content[0].text, /^Problem: /);
+});
+
+// --- phase 3: the whole life ---------------------------------------------------------------------
+
+test("overview answers who and where in one call", async () => {
+  const { call, raw } = setup();
+  const soon = new Date(Date.now() + 9 * 86_400_000).toISOString().slice(0, 10);
+  raw.prepare("UPDATE hq_items SET deadline = ? WHERE ext_id = 'program-msc'").run(soon);
+  raw.exec("UPDATE hq_areas SET status_line = 'Old news', mood = 'good', status_at = '2020-01-01 00:00:00' WHERE id = 'health'");
+  await call("hq_edit_page", { page: "me", version: 1, old_text: "## Who I am\n", new_text: "## Who I am\n\nAn example person.\n" });
+  await call("hq_set_area", { area: "career", status: "Round 1 is in", mood: "waiting", goal: "A good offer" });
+  const out = await call("hq_overview");
+  assert.match(out, /An example person\./);
+  for (const name of ["Career", "Projects", "People", "Health"]) assert.match(out, new RegExp(`- ${name} \\(`));
+  assert.match(out, /Career \(career\): waiting\. Round 1 is in \(set today\).*Goal: A good offer/);
+  assert.match(out, /Health \(health\): no recent status \(last: "Old news", \d+ days ago\)/);
+  assert.match(out, new RegExp(`${soon} Example MSc`));
+  assert.match(out, /Career: status "Round 1 is in", mood waiting, goal|Career: goal, status "Round 1 is in", mood waiting/);
+});
+
+test("overview of an empty HQ says what is missing", async () => {
+  const { db } = freshDb();
+  const out = await callTool(toolDefs(db), "hq_overview", {});
+  assert.match(out, /The Me page is still empty\. Offer to interview the owner and write it\./);
+  assert.match(out, /Nothing in the next 30 days/);
+  assert.match(out, /No changes yet/);
+  assert.doesNotMatch(out, /null|undefined|NaN/);
+});
+
+test("a long Me page is cut, and the rest can be read", async () => {
+  const { call } = setup();
+  await call("hq_edit_page", { page: "me", version: 1, append: `${"x".repeat(9000)} the end` });
+  const out = await call("hq_overview");
+  assert.doesNotMatch(out, /the end/);
+  assert.match(out, /hq_read_page/);
+  assert.match(await call("hq_read_page", { page: "me" }), /version 2[\s\S]*the end/);
+});
+
+test("a page is edited from the version that was read", async () => {
+  const { call } = setup();
+  assert.match(await call("hq_read_page", { page: "health" }), /Health notes · version 1/);
+  assert.match(await call("hq_edit_page", { page: "health", version: 1, append: "Runs on Sundays" }), /version 2/);
+  await assert.rejects(call("hq_edit_page", { page: "health", version: 1, append: "Again" }), /now version 2/);
+  await assert.rejects(call("hq_edit_page", { page: "health", version: 2 }), /append/);
+  await assert.rejects(call("hq_edit_page", { page: "health", version: 2, append: "a", old_text: "b", new_text: "c" }), /append/);
+  await assert.rejects(call("hq_read_page", { page: "nope" }), /me, career, projects, people, health/);
+  await call("hq_edit_page", { page: "health", version: 2, old_text: "Sundays", new_text: "" });
+  assert.match(await call("hq_read_page", { page: "health" }), /Runs on \n?$/m);
+});
+
+test("search finds pages and journal entries, and filters by area", async () => {
+  const { call } = setup();
+  await call("hq_edit_page", { page: "health", version: 1, append: "Marathon training plan" });
+  await call("hq_log", { area: "health", text: "First marathon signup", day: "2026-12-01" });
+  await call("hq_add_item", { type: "goal", title: "Run a marathon", status: "idea", area: "health" });
+  await call("hq_add_item", { type: "goal", title: "Marathon of interviews", status: "idea" });
+  const all = await call("hq_search", { query: "marathon" });
+  for (const x of [/Run a marathon/, /Marathon of interviews/, /Health notes \(page health\): .*Marathon training plan/, /2026-12-01 \[health\] First marathon signup/]) assert.match(all, x);
+  const health = await call("hq_search", { query: "marathon", area: "health" });
+  assert.match(health, /Run a marathon/);
+  assert.match(health, /training plan/);
+  assert.doesNotMatch(health, /interviews/);
+  assert.doesNotMatch(await call("hq_search", { query: "marathon", types: ["goal"] }), /training plan|signup/);
+  assert.equal(await call("hq_search", { query: "zebra" }), "Nothing in HQ matches.");
+  await assert.rejects(call("hq_search", { area: "nowhere" }), /no area "nowhere"/);
+});
+
+test("items carry an area: set when added, changed on its own, shown when read", async () => {
+  const { call } = setup();
+  const id = Number(/#(\d+)/.exec(await call("hq_add_item", { type: "task", title: "Book a check-up", status: "idea", area: "health" }))[1]);
+  assert.match(await call("hq_get", { item: id }), /Area: health/);
+  await call("hq_update_item", { item: id, title: "Book the check-up" });
+  assert.match(await call("hq_get", { item: id }), /Area: health/);
+  await call("hq_update_item", { item: id, area: "projects" });
+  assert.match(await call("hq_get", { item: id }), /Area: projects/);
+  await assert.rejects(call("hq_update_item", { item: id, area: "nowhere" }), /no area "nowhere"/);
+});
+
+test("the journal defaults to today, can mark a milestone, and can point at an item", async () => {
+  const { call, raw, id } = setup();
+  assert.match(await call("hq_log", { area: "career", text: "Sent it", milestone: true, item: "app-analyst" }), /milestone.*Career/i);
+  const row = { ...raw.prepare("SELECT day, area, text, milestone, item_id, who FROM hq_journal").get() };
+  assert.match(row.day, /^\d{4}-\d\d-\d\d$/);
+  assert.deepEqual({ ...row, day: "" }, { day: "", area: "career", text: "Sent it", milestone: 1, item_id: id("app-analyst"), who: "claude-connector" });
+});
+
+test("every write tool can be undone, leaving HQ exactly as it was", async () => {
+  const writes = {
+    hq_add_item: { type: "contact", title: "New person", status: "idea", area: "people" },
+    hq_update_item: { item: "app-analyst", status: "submitted", details: "Changed", area: "projects" },
+    hq_log_touch: { contact: "contact-jane", direction: "out", day: "2026-12-04" },
+    hq_set_stage: { contact: "contact-jane", stage: "chat_booked" },
+    hq_set_letter: { referee: "contact-prof", app: "program-msc", status: "agreed" },
+    hq_set_requirement: { doc: "doc-cv", app: "program-msc", status: "ready" },
+    hq_set_firm: { name: "Example Bank", app_limit: 2 },
+    hq_apply_update: { block: JSON.stringify({ hq_update: 1, source: "career", items: [{ id: "new-one", type: "contact", title: "Sam Example", status: "idea" }], touches: [{ contact: "new-one", day: "2026-12-04", direction: "out" }] }) },
+    hq_edit_page: { page: "me", version: 1, append: "More" },
+    hq_set_area: { area: "health", status: "Fine", mood: "good", goal: "Sleep" },
+    hq_log: { area: "health", text: "Ran 5 km" },
+  };
+  const { defs } = setup();
+  assert.deepEqual(Object.keys(writes).sort(), defs.filter((d) => d.write).map((d) => d.name).sort());
+  for (const [name, args] of Object.entries(writes)) {
+    const { call, raw, db } = setup();
+    raw.exec("UPDATE hq_items SET updated_at = '2026-11-01 00:00:00'");
+    const before = dumpHq(raw);
+    await call(name, args);
+    assert.notDeepEqual(dumpHq(raw), before, name);
+    const fresh = await listChanges(db, { unseen: true });
+    assert.deepEqual(fresh.map((c) => [c.via, c.undoable]), [["chat", true]], name); // one entry, new until seen
+    await undoChange(db, "owner@example.com", fresh[0].batch);
+    assert.deepEqual(dumpHq(raw), before, name);
+  }
+});
+
+test("the status of an archived area can still be set", async () => {
+  const { call, raw } = setup();
+  raw.exec("UPDATE hq_areas SET archived = 1 WHERE id = 'health'");
+  assert.match(await call("hq_set_area", { area: "health", status: "Paused" }), /Health.*archived/);
 });

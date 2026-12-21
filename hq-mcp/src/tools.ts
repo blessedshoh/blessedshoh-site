@@ -4,8 +4,11 @@
 
 import { z } from "zod";
 
-import { HQ_BASE, SECTIONS, buildDigest } from "../../hub/src/lib/hq-digest.ts";
+import { MOODS, addJournal, areaCards, listAreas, listJournal, nextDates, setArea, type AreaCard } from "../../hub/src/lib/hq-areas.ts";
+import { HQ_BASE, SECTIONS, buildDigest, needsYou } from "../../hub/src/lib/hq-digest.ts";
 import { getItem, linksOf, listItems, saveItem, type HqItem } from "../../hub/src/lib/hq-db.ts";
+import { listChanges } from "../../hub/src/lib/hq-history.ts";
+import { editBody, getPage, savePage, searchPages, type Page } from "../../hub/src/lib/hq-pages.ts";
 import { contactState, firms, logTouch, saveCell, saveFirm, saveLetter, setStage, touches } from "../../hub/src/lib/hq-track.ts";
 import { applyUpdate, parseUpdate, previewUpdate, updateSummary } from "../../hub/src/lib/hq-update.ts";
 import {
@@ -19,10 +22,12 @@ import {
   STAGES,
   STATUSES,
   TYPES,
+  DATE_LABELS,
   countdown,
   followUpState,
   isoDay,
   itemFromForm,
+  shanghaiDay,
   todayIn,
   type CellStatus,
   type ItemInput,
@@ -63,6 +68,21 @@ const link = (id: number) => `${HQ_BASE}/admin/hq/items/${id}`;
 const ref = z.union([z.number().int().positive(), z.string().min(1).max(120)]).describe("The item's HQ id (a number, like 92) or its export id (like app-example-bank-analyst)");
 const sourceHint = z.enum(SOURCES).optional().describe("Only needed when the same export id exists in both masters and career");
 const day = z.string().nullable().optional().describe("A date as YYYY-MM-DD; null or empty clears it");
+const areaId = z.string().min(1).max(40).describe("An area's id: career, projects, people, health, or another one hq_overview lists");
+const pageId = z.string().min(1).max(40).describe('"me", or an area\'s id for its notes page');
+
+/** Refuses an area HQ doesn't have, naming the ones it does. */
+async function knownArea(db: D1Database, id: string): Promise<string> {
+  const areas = await listAreas(db, true);
+  if (!areas.some((a) => a.id === id)) throw new Invalid(`There is no area "${id}" in HQ. The areas are ${areas.map((a) => a.id).join(", ")}.`);
+  return id;
+}
+
+async function knownPage(db: D1Database, slug: string): Promise<Page> {
+  const page = await getPage(db, slug);
+  if (!page) throw new Invalid(`There is no page "${slug}" in HQ. The pages are me, ${(await listAreas(db, true)).map((a) => a.id).join(", ")}.`);
+  return page;
+}
 
 /** An HQ id from a number or an export id; an export id in two sources needs `source`. */
 async function resolve(db: D1Database, value: string | number, source?: Source): Promise<HqItem> {
@@ -96,6 +116,7 @@ async function describe(db: D1Database, id: number, today: string): Promise<stri
     `#${it.id} ${it.title}`,
     `Type: ${it.type} · Status: ${it.status} · Priority: ${it.priority} · Source: ${it.source} (export id ${it.ext_id})`,
   ];
+  out.push(`Area: ${it.area}`);
   if (it.organization) out.push(`Organization: ${it.organization}`);
   for (const k of ["deadline", "submitted", "decision", "event"] as const) {
     if (it[k]) out.push(`${k[0].toUpperCase()}${k.slice(1)}: ${it[k]}${k === "deadline" || k === "event" ? ` (${countdown(today, it[k]!)})` : ""}`);
@@ -143,6 +164,28 @@ async function describe(db: D1Database, id: number, today: string): Promise<stri
   return out.join("\n");
 }
 
+const daysAgo = (n: number) => (n === 0 ? "today" : n === 1 ? "yesterday" : `${n} days ago`);
+
+/** One line: the status with its age, HQ's own counts, and the goal. An old status is marked as old. */
+function areaLine(a: AreaCard): string {
+  const age = a.ageDays === null ? "" : daysAgo(a.ageDays);
+  const status = a.old
+    ? `no recent status${a.status_line ? ` (last: "${a.status_line}", ${age})` : ""}`
+    : `${a.mood === "unset" ? "" : `${a.mood}. `}${a.status_line} (set ${age})`;
+  return `- ${a.name} (${a.id}): ${status} · ${a.facts}${a.goal ? ` · Goal: ${a.goal}` : ""}`;
+}
+
+/** True when a page has headings only, or nothing. */
+const isBlank = (body: string) => body.split("\n").every((l) => !l.trim() || /^#{1,4}\s/.test(l));
+
+/** The text around the first match, on one line. */
+function excerpt(body: string, q: string): string {
+  const at = Math.max(0, body.toLowerCase().indexOf(q.toLowerCase()));
+  const from = Math.max(0, at - 80);
+  const to = at + q.length + 80;
+  return `${from > 0 ? "…" : ""}${body.slice(from, to).replace(/\s+/g, " ").trim()}${to < body.length ? "…" : ""}`;
+}
+
 /** An HqItem as the edit form's fields, so a change can go through itemFromForm's checks. */
 function asForm(it: HqItem, change: Record<string, unknown>): FormData {
   const form = new FormData();
@@ -156,10 +199,14 @@ function asForm(it: HqItem, change: Record<string, unknown>): FormData {
   form.set("links", links.join("\n"));
   const details = String(form.get("details"));
   if (change.details !== undefined ? /\bUNCONFIRMED\b/.test(details) : it.unconfirmed) form.set("unconfirmed", "1");
+  if (change.area !== undefined) form.set("area", String(change.area));
   return form;
 }
 
 // --- the tools -----------------------------------------------------------------------------------
+
+/** How much of the Me page hq_overview shows. */
+const ME_LIMIT = 8000;
 
 export function toolDefs(db: D1Database, who = "claude-connector"): ToolDef[] {
   const today = () => todayIn();
@@ -174,13 +221,52 @@ export function toolDefs(db: D1Database, who = "claude-connector"): ToolDef[] {
     next_action: z.string().max(1000).optional(),
     links: z.array(z.string()).optional().describe("Web addresses (https://); replaces the item's list"),
     source_chat: z.string().max(300).optional(),
+    area: areaId.optional(),
   };
 
   return [
     tool({
+      name: "hq_overview",
+      title: "Who the owner is and where they stand",
+      description: "Start here for anything about the owner's life or plans: who they are (the Me page), where each area of life stands, the next 30 days, and the latest changes.",
+      input: {},
+      write: false,
+      async run() {
+        const t = today();
+        const [me, areas, next, digest, changes] = await Promise.all([getPage(db, "me"), areaCards(db, t), nextDates(db, t), buildDigest(db, t), listChanges(db, { limit: 10 })]);
+        const body = me?.body ?? "";
+        const cut = body.length > ME_LIMIT;
+        const about = isBlank(body)
+          ? "The Me page is still empty. Offer to interview the owner and write it."
+          : `${body.slice(0, ME_LIMIT).trimEnd()}${cut ? `\n…(cut at ${ME_LIMIT} of ${body.length} characters; hq_read_page with page "me" has the rest)` : ""}`;
+        const needs = needsYou(digest);
+        return [
+          `HQ on ${t} (Shanghai)`,
+          "",
+          `# About the owner (page me, version ${me?.version ?? 1})`,
+          about,
+          "",
+          "# Where each area stands",
+          ...areas.map(areaLine),
+          "",
+          "# Next 30 days",
+          ...(next.length > 0 ? next.map((e) => `- ${e.day} ${e.title} (${DATE_LABELS[e.field].toLowerCase()}, #${e.id})`) : ["Nothing in the next 30 days."]),
+          ...(needs > 0 ? [`${needs} ${needs === 1 ? "thing needs" : "things need"} the owner now: see hq_today.`] : []),
+          "",
+          "# Last changes",
+          ...(changes.length > 0
+            ? changes.map((c) => `- ${shanghaiDay(c.at)} ${c.summary} (${c.via === "site" ? "by the owner" : c.via === "sweep" ? "from the email sweep" : "from a chat"}${c.undone_at ? "; the owner undid this" : ""})`)
+            : ["No changes yet."]),
+          "",
+          `${HQ_BASE}/admin/hq`,
+        ].join("\n");
+      },
+    }),
+
+    tool({
       name: "hq_today",
       title: "Today in HQ",
-      description: "What needs attention today: overdue items, deadlines in the next 14 days, follow-ups due, letters, tests waiting, last application slots and contacts gone quiet. Start here.",
+      description: "What needs attention today: overdue items, deadlines in the next 14 days, follow-ups due, letters, tests waiting, last application slots, contacts gone quiet, and items that are probably out of date.",
       input: {},
       write: false,
       async run() {
@@ -200,21 +286,31 @@ export function toolDefs(db: D1Database, who = "claude-connector"): ToolDef[] {
     tool({
       name: "hq_search",
       title: "Search HQ",
-      description: "Find items by words in the title, organization, details or next action, optionally filtered by type, status and source. Returns ids to use with the other tools.",
+      description: "Find items by words in the title, organization, details or next action, optionally filtered by area, type, status and source. Words alone also search the pages and the journal. Returns ids to use with the other tools.",
       input: {
         query: z.string().max(100).optional().describe("Words to look for; empty lists everything that matches the filters"),
         types: z.array(z.enum(TYPES)).optional(),
         statuses: z.array(z.enum(STATUSES)).optional(),
         source: z.enum(SOURCES).optional(),
+        area: areaId.optional(),
         limit: z.number().int().min(1).max(100).optional().describe("At most this many (default 25)"),
       },
       write: false,
       async run(a) {
-        const all = await listItems(db, { q: a.query?.trim() ?? "", types: a.types ?? [], statuses: a.statuses ?? [], sources: a.source ? [a.source] : [], unconfirmed: false });
-        if (all.length === 0) return "Nothing in HQ matches.";
+        const q = a.query?.trim() ?? "";
+        const area = a.area ? await knownArea(db, a.area) : undefined;
+        const all = await listItems(db, { q, types: a.types ?? [], statuses: a.statuses ?? [], sources: a.source ? [a.source] : [], areas: area ? [area] : [], unconfirmed: false });
+        const everywhere = q !== "" && !a.types?.length && !a.statuses?.length && !a.source;
+        const pages = everywhere ? (await searchPages(db, q)).filter((p) => !area || p.area === area) : [];
+        const journal = everywhere ? await listJournal(db, { q, area, limit: 10 }) : [];
+        if (all.length + pages.length + journal.length === 0) return "Nothing in HQ matches.";
         const limit = a.limit ?? 25;
         const t = today();
-        return [...all.slice(0, limit).map((it) => line(it, t)), all.length > limit ? `…and ${all.length - limit} more; narrow the search.` : ""].filter(Boolean).join("\n");
+        const out = [...all.slice(0, limit).map((it) => line(it, t))];
+        if (all.length > limit) out.push(`…and ${all.length - limit} more; narrow the search.`);
+        if (pages.length > 0) out.push("Pages:", ...pages.map((p) => `- ${p.title} (page ${p.slug}): ${excerpt(p.body, q)}`));
+        if (journal.length > 0) out.push("Journal:", ...journal.map((j) => `- ${j.day} [${j.area}] ${j.text}`));
+        return out.join("\n");
       },
     }),
 
@@ -246,6 +342,18 @@ export function toolDefs(db: D1Database, who = "claude-connector"): ToolDef[] {
     }),
 
     tool({
+      name: "hq_read_page",
+      title: "Read an HQ page",
+      description: "The Me page (who the owner is and what they want) or an area's notes page, in full, with the version hq_edit_page needs.",
+      input: { page: pageId },
+      write: false,
+      async run(a) {
+        const p = await knownPage(db, a.page);
+        return `${p.title} · version ${p.version} · updated ${shanghaiDay(p.updated_at)}\n\n${p.body || "(empty)"}`;
+      },
+    }),
+
+    tool({
       name: "hq_add_item",
       title: "Add an HQ item",
       description: "Add a new item (an application, contact, task, deadline and so on). Search first so you don't add a duplicate.",
@@ -266,7 +374,7 @@ export function toolDefs(db: D1Database, who = "claude-connector"): ToolDef[] {
     tool({
       name: "hq_update_item",
       title: "Change an HQ item",
-      description: "Change some fields of an item; fields you leave out stay as they are. To change a status, set status.",
+      description: "Change some fields of an item; fields you leave out stay as they are. To change a status, set status; to move it to another area, set area.",
       input: {
         item: ref,
         source: sourceHint,
@@ -290,7 +398,7 @@ export function toolDefs(db: D1Database, who = "claude-connector"): ToolDef[] {
     tool({
       name: "hq_log_touch",
       title: "Log a message or chat with a contact",
-      description: "Record that the owner wrote to a contact (direction out) or heard back (direction in). HQ sets the follow-up itself: a week after writing, one follow-up, then stop.",
+      description: "Record that the owner wrote to a contact (direction out) or heard back (direction in). For a career contact HQ sets the follow-up itself: a week after writing, one follow-up, then stop.",
       input: {
         contact: ref,
         source: sourceHint,
@@ -416,6 +524,69 @@ export function toolDefs(db: D1Database, who = "claude-connector"): ToolDef[] {
           return [head, ...items].join("\n") + problems;
         }
         return `Applied: ${updateSummary(await applyUpdate(db, who, u))}.`;
+      },
+    }),
+
+    tool({
+      name: "hq_edit_page",
+      title: "Edit an HQ page",
+      description: "Add to the end of a page, or replace one exact piece of its text. Read the page first: the edit needs the version you read, and is refused if the page has changed since. Keep the pages short and in the owner's own words.",
+      input: {
+        page: pageId,
+        version: z.number().int().positive().describe("The version hq_read_page or hq_overview showed"),
+        append: z.string().min(1).max(50_000).optional().describe("Text to add at the end"),
+        old_text: z.string().min(1).max(50_000).optional().describe("The exact text to replace; it must appear once"),
+        new_text: z.string().max(50_000).optional().describe("What replaces old_text"),
+      },
+      write: true,
+      async run(a) {
+        const appending = a.append !== undefined;
+        const replacing = a.old_text !== undefined && a.new_text !== undefined;
+        if (appending === (a.old_text !== undefined || a.new_text !== undefined) || (!appending && !replacing)) {
+          throw new Invalid("Give either append, or both old_text and new_text.");
+        }
+        const p = await knownPage(db, a.page);
+        // An old version is refused by savePage; only edit the text when the versions match.
+        const body = p.version === a.version ? editBody(p.body, appending ? { append: a.append! } : { old_text: a.old_text!, new_text: a.new_text! }) : p.body;
+        const version = await savePage(db, who, p.slug, a.version, body);
+        return `Saved ${p.title}, now version ${version}: ${HQ_BASE}/admin/hq/pages/${p.slug}`;
+      },
+    }),
+
+    tool({
+      name: "hq_set_area",
+      title: "Update where an area stands",
+      description: "Set an area's status (one plain sentence on where things stand), its mood, or its goal. Refresh the status whenever something in the area changes; HQ shows how old it is. Only the fields given change.",
+      input: { area: areaId, status: z.string().min(1).max(300).optional(), mood: z.enum(MOODS).optional(), goal: z.string().max(500).optional() },
+      write: true,
+      async run(a) {
+        const id = await knownArea(db, a.area);
+        await setArea(db, who, id, { status_line: a.status, mood: a.mood, goal: a.goal });
+        const card = (await areaCards(db, today())).find((x) => x.id === id);
+        if (card) return areaLine(card);
+        const area = (await listAreas(db, true)).find((x) => x.id === id);
+        return `Saved ${area?.name ?? id}. It is archived, so HQ's front page doesn't show it.`;
+      },
+    }),
+
+    tool({
+      name: "hq_log",
+      title: "Add a journal entry",
+      description: "Record something that happened in the owner's life, in one or two sentences. Mark real turning points as a milestone. A day in the future is allowed only for a milestone that is planned.",
+      input: {
+        area: areaId,
+        text: z.string().min(1).max(2000),
+        day: z.string().optional().describe("YYYY-MM-DD; default today in Shanghai"),
+        milestone: z.boolean().optional(),
+        item: ref.optional().describe("An item it is about, by HQ id or export id"),
+      },
+      write: true,
+      async run(a) {
+        const area = await knownArea(db, a.area);
+        const it = a.item === undefined ? null : await resolve(db, a.item);
+        const day = isoDay(a.day ?? "", "day") ?? today();
+        await addJournal(db, who, { area, text: a.text, day, milestone: a.milestone ?? false, item_id: it?.id ?? null }, today());
+        return `Added a ${a.milestone ? "milestone" : "journal entry"} to ${area} for ${day}.`;
       },
     }),
   ];
