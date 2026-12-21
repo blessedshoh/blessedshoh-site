@@ -2,11 +2,13 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
+import { addArea, addJournal, deleteJournal, listAreas, listJournal, setArea } from "../src/lib/hq-areas.ts";
 import { getItem, listItems, saveItem } from "../src/lib/hq-db.ts";
 import { record } from "../src/lib/hq-history.ts";
 import { logTouch, setStage } from "../src/lib/hq-track.ts";
 import { applyImport, applyUpdate, parseUpdate } from "../src/lib/hq-update.ts";
 import { filterQuery, filtersFrom, importSql, parseExport } from "../src/lib/hq.ts";
+import { Invalid } from "../src/lib/validate.ts";
 import { dumpHq, freshDb } from "./d1-shim.mjs";
 
 const OWNER = "owner@example.com";
@@ -103,4 +105,79 @@ test("an update block can place a new item in an area, but not move an existing 
   await assert.rejects(applyUpdate(db, CHAT, update({ items: [{ id: "app", area: "health" }] })), /item app: its area can only be changed in HQ or with hq_update_item/);
   await assert.rejects(applyUpdate(db, CHAT, update({ items: [item("new", { area: "nowhere" })] })), /item new: there is no area "nowhere"/);
   assert.throws(() => update({ items: [item("new", { area: "No Good" })] }), /item new: area/);
+});
+
+// --- areas and the journal ------------------------------------------------------------------------
+
+const area = async (db, id) => (await listAreas(db, true)).find((a) => a.id === id);
+const lastSummary = (s) => s.all("SELECT summary FROM hq_history ORDER BY id DESC LIMIT 1")[0].summary;
+
+test("a status gets a new date; a goal alone doesn't", async () => {
+  const s = setup();
+  await setArea(s.db, CHAT, "health", { goal: "Sleep eight hours" });
+  assert.deepEqual([(await area(s.db, "health")).goal, (await area(s.db, "health")).status_at], ["Sleep eight hours", null]);
+  await setArea(s.db, CHAT, "health", { status_line: "Sleeping better", mood: "good" });
+  const h = await area(s.db, "health");
+  assert.deepEqual([h.goal, h.status_line, h.mood], ["Sleep eight hours", "Sleeping better", "good"]);
+  assert.match(h.status_at, /^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/);
+  await assert.rejects(setArea(s.db, CHAT, "health", { mood: "great" }), /mood/);
+  await assert.rejects(setArea(s.db, CHAT, "nowhere", { goal: "x" }), /no area "nowhere"/);
+  await assert.rejects(setArea(s.db, CHAT, "health", { status_line: "x".repeat(301) }), /300/);
+  await assert.rejects(setArea(s.db, CHAT, "health", {}), /Nothing to change/);
+});
+
+test("a new area comes with a notes page; a reserved or taken name is refused", async () => {
+  const s = setup();
+  assert.equal(await addArea(s.db, OWNER, " Side Business "), "side-business");
+  assert.deepEqual((await listAreas(s.db)).map((a) => a.id), ["career", "projects", "people", "health", "side-business"]);
+  assert.deepEqual(s.all("SELECT title, area FROM hq_pages WHERE slug = 'side-business'"), [{ title: "Side Business notes", area: "side-business" }]);
+  for (const name of ["Board", "Health", "Me", "New", "  ", "!!!"]) await assert.rejects(addArea(s.db, OWNER, name), Invalid, name);
+});
+
+test("an area can be renamed and archived, except that career stays", async () => {
+  const s = setup();
+  await setArea(s.db, OWNER, "health", { name: "Body" });
+  assert.deepEqual(s.all("SELECT title FROM hq_pages WHERE slug = 'health'"), [{ title: "Body notes" }]);
+  await setArea(s.db, OWNER, "health", { archived: true });
+  assert.ok(!(await listAreas(s.db)).some((a) => a.id === "health"));
+  await setArea(s.db, OWNER, "health", { archived: false });
+  assert.ok((await listAreas(s.db)).some((a) => a.id === "health"));
+  await assert.rejects(setArea(s.db, OWNER, "career", { archived: true }), /Career/);
+});
+
+test("the journal: newest day first, by area and by words", async () => {
+  const s = setup([item("app")]);
+  const add = (day, area, text, over = {}) => addJournal(s.db, CHAT, { day, area, text, milestone: false, ...over }, "2026-12-22");
+  await add("2026-12-01", "health", "Ran 5 km");
+  await add("2026-12-20", "health", "Ran 10 km", { milestone: true });
+  await add("2026-12-10", "career", "Applied", { item_id: s.id("app") });
+  assert.deepEqual((await listJournal(s.db, {})).map((j) => j.day), ["2026-12-20", "2026-12-10", "2026-12-01"]);
+  assert.deepEqual((await listJournal(s.db, { area: "health", limit: 1 })).map((j) => [j.text, j.milestone]), [["Ran 10 km", 1]]);
+  assert.deepEqual((await listJournal(s.db, { q: "5 km" })).map((j) => j.day), ["2026-12-01"]);
+  await deleteJournal(s.db, OWNER, (await listJournal(s.db, { q: "5 km" }))[0].id);
+  assert.equal((await listJournal(s.db, {})).length, 2);
+});
+
+test("a future day needs a milestone, and an entry needs text, a real area and a real item", async () => {
+  const s = setup();
+  const add = (over) => addJournal(s.db, CHAT, { day: "2026-12-22", area: "health", text: "x", milestone: false, ...over }, "2026-12-22");
+  await add({});
+  await add({ day: "2027-06-01", milestone: true });
+  await assert.rejects(add({ day: "2026-12-23" }), /milestone/);
+  await assert.rejects(add({ day: "2026-02-30" }), /not a real calendar day/);
+  await assert.rejects(add({ text: "  " }), /text/);
+  await assert.rejects(add({ text: "x".repeat(2001) }), /2,000/);
+  await assert.rejects(add({ area: "nowhere" }), /no area "nowhere"/);
+  await assert.rejects(add({ item_id: 99 }), /no item #99/);
+});
+
+test("journal summaries never contain the text", async () => {
+  const s = setup();
+  const p = { day: "2026-12-01", area: "health", text: "Private sentence" };
+  await addJournal(s.db, CHAT, { ...p, milestone: false });
+  assert.equal(lastSummary(s), "Added a journal entry to Health");
+  const id = await addJournal(s.db, CHAT, { ...p, milestone: true });
+  assert.equal(lastSummary(s), "Added a milestone to Health");
+  await deleteJournal(s.db, OWNER, id);
+  assert.equal(lastSummary(s), "Removed a milestone from Health");
 });
