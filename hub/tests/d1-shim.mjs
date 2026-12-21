@@ -4,6 +4,8 @@
 import { readFileSync, readdirSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 
+import { HISTORY_TABLES } from "../src/lib/hq-history.ts";
+
 const MIGRATIONS = new URL("../migrations/", import.meta.url);
 
 export function d1(raw) {
@@ -40,4 +42,14 @@ export function freshDb(names = readdirSync(MIGRATIONS).filter((n) => n.endsWith
   raw.exec("PRAGMA foreign_keys = ON;");
   for (const name of names) raw.exec(migration(name));
   return { raw, db: d1(raw) };
+}
+
+/** Every recorded HQ table's rows, to compare before and after. A page's version only ever goes up, so it is left out. */
+export function dumpHq(raw) {
+  return Object.fromEntries(
+    Object.entries(HISTORY_TABLES).map(([table, { key }]) => [
+      table,
+      raw.prepare(`SELECT * FROM ${table} ORDER BY ${key.join(", ")}`).all().map(({ version, ...row }) => row),
+    ]),
+  );
 }

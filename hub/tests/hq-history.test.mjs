@@ -2,12 +2,13 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { HISTORY_TABLES, historyTriggersSql, record } from "../src/lib/hq-history.ts";
+import { HISTORY_TABLES, changeConflicts, historyTriggersSql, listChanges, markSeen, pruneHistory, record, undoChange } from "../src/lib/hq-history.ts";
 import { deleteItem, saveItem, setStatus } from "../src/lib/hq-db.ts";
 import { addReferee, deleteFirm, deleteLetter, logTouch, markReferee, saveCell, saveContactInfo, saveFirm, saveLetter, setStage } from "../src/lib/hq-track.ts";
 import { applyImport, applyUpdate, parseUpdate } from "../src/lib/hq-update.ts";
 import { importSql, parseExport } from "../src/lib/hq.ts";
-import { freshDb, migration } from "./d1-shim.mjs";
+import { Invalid } from "../src/lib/validate.ts";
+import { dumpHq, freshDb, migration } from "./d1-shim.mjs";
 
 const item = (id, over = {}) => ({ id, type: "application", title: `Title ${id}`, status: "in_progress", ...over });
 
@@ -201,4 +202,156 @@ test("an import is one entry without rows", async () => {
   await applyImport(s.db, OWNER, parseExport(JSON.stringify({ source: "career", items: [item("extra")] })), false);
   assert.deepEqual(s.all("SELECT via, summary FROM hq_history"), [{ via: "site", summary: "Imported the career export: 1 added, 0 updated" }]);
   assert.deepEqual(s.all("SELECT * FROM hq_history_rows"), []);
+});
+
+// --- undo and the review list -------------------------------------------------------------------
+
+const CHAT = "claude-connector";
+const lastBatch = (s) => s.all("SELECT batch FROM hq_history ORDER BY id DESC LIMIT 1")[0].batch;
+
+test("undoing an edit puts every field back, timestamps included", async () => {
+  const s = setup();
+  s.raw.exec("UPDATE hq_items SET updated_at = '2026-11-01 00:00:00', edited_at = NULL");
+  const before = dumpHq(s.raw);
+  await saveItem(s.db, CHAT, s.id("app"), fields({ type: "application", title: "Changed", links: ["https://example.com"], deadline: "2027-01-05" }));
+  const batch = lastBatch(s);
+  await undoChange(s.db, OWNER, batch);
+  assert.deepEqual(dumpHq(s.raw), before);
+  assert.ok(s.all("SELECT undone_at FROM hq_history WHERE batch = ?", batch)[0].undone_at);
+  assert.deepEqual(s.all("SELECT via, summary FROM hq_history ORDER BY id DESC LIMIT 1"), [{ via: "site", summary: 'Undid: Edited "Changed"' }]);
+});
+
+test("undoing a deletion brings back the item with its touches, letters, cells and links", async () => {
+  const s = setup();
+  await logTouch(s.db, OWNER, s.id("jane"), touch);
+  await saveLetter(s.db, OWNER, s.id("jane"), s.id("program"), { status: "agreed" });
+  await saveCell(s.db, OWNER, s.id("cv"), s.id("program"), { requirement: "required", status: "ready", note: "v2" });
+  s.raw.exec(`INSERT INTO hq_journal (day, area, text, item_id) VALUES ('2026-12-01', 'people', 'Met Jane', ${s.id("jane")})`);
+  for (const ext of ["jane", "program"]) {
+    const before = dumpHq(s.raw);
+    await deleteItem(s.db, OWNER, s.id(ext));
+    assert.notDeepEqual(dumpHq(s.raw), before);
+    await undoChange(s.db, OWNER, lastBatch(s));
+    assert.deepEqual(dumpHq(s.raw), before, ext);
+  }
+});
+
+test("undo is refused when the record changed since, and nothing is written", async () => {
+  const s = setup();
+  await setStatus(s.db, CHAT, s.id("app"), "submitted");
+  const batch = lastBatch(s);
+  await setStatus(s.db, OWNER, s.id("app"), "interview");
+  const before = dumpHq(s.raw);
+  await assert.rejects(undoChange(s.db, OWNER, batch), /changed again since/);
+  assert.deepEqual(dumpHq(s.raw), before);
+  assert.equal(s.all("SELECT * FROM hq_history").length, 2);
+  assert.deepEqual(await changeConflicts(s.db, batch), [{ table: "hq_items", title: "Analyst", fields: [{ name: "status", saved: "submitted", now: "interview" }] }]);
+});
+
+test("two changes to one record undo newest first", async () => {
+  const s = setup();
+  const before = dumpHq(s.raw);
+  await setStatus(s.db, CHAT, s.id("app"), "submitted");
+  const first = lastBatch(s);
+  await setStatus(s.db, CHAT, s.id("app"), "interview");
+  await undoChange(s.db, OWNER, lastBatch(s));
+  await undoChange(s.db, OWNER, first);
+  assert.deepEqual(dumpHq(s.raw), before);
+});
+
+test("undoing a created item removes it, but is refused once something was added to it", async () => {
+  const s = setup();
+  const before = dumpHq(s.raw);
+  await saveItem(s.db, CHAT, null, fields({ type: "contact", title: "New person" }));
+  await undoChange(s.db, OWNER, lastBatch(s));
+  assert.deepEqual(dumpHq(s.raw), before);
+
+  const id = await saveItem(s.db, CHAT, null, fields({ type: "contact", title: "New person" }));
+  const batch = lastBatch(s);
+  await logTouch(s.db, OWNER, id, touch);
+  await assert.rejects(undoChange(s.db, OWNER, batch), /added to this since/);
+  assert.equal(s.all("SELECT * FROM hq_touches WHERE item_id = ?", id).length, 1);
+  assert.equal(s.all("SELECT * FROM hq_items WHERE id = ?", id).length, 1);
+});
+
+test("an update block is undone as a whole", async () => {
+  const s = setup();
+  const before = dumpHq(s.raw);
+  await applyUpdate(
+    s.db,
+    CHAT,
+    update({
+      items: [{ id: "app", status: "submitted" }, { id: "sam", type: "contact", title: "Sam Example", status: "idea", related_ids: ["app"] }],
+      touches: [{ contact: "jane", ...touch }, { contact: "sam", ...touch }, { contact: "sam", ...touch, day: "2026-12-03", direction: "in" }],
+      letters: [{ referee: "jane", app: "program", status: "requested" }],
+      requirements: [{ doc: "cv", app: "program", status: "ready" }],
+      firms: [{ name: "Example Bank", app_limit: 2 }],
+    }),
+  );
+  await undoChange(s.db, OWNER, lastBatch(s));
+  assert.deepEqual(dumpHq(s.raw), before);
+});
+
+test("a change can't be undone twice, and an import can't be undone", async () => {
+  const s = setup();
+  await setStatus(s.db, CHAT, s.id("app"), "submitted");
+  const batch = lastBatch(s);
+  await undoChange(s.db, OWNER, batch);
+  await assert.rejects(undoChange(s.db, OWNER, batch), /already undone/);
+  await applyImport(s.db, OWNER, parseExport(JSON.stringify({ source: "career", items: [item("extra")] })), false);
+  await assert.rejects(undoChange(s.db, OWNER, lastBatch(s)), /can't be undone/);
+  await assert.rejects(undoChange(s.db, OWNER, "nope"), /not found/);
+});
+
+test("undo says so when what the record belonged to is gone", async () => {
+  const s = setup();
+  await saveLetter(s.db, OWNER, s.id("jane"), s.id("program"), { status: "agreed" });
+  await deleteLetter(s.db, CHAT, s.id("jane"), s.id("program"));
+  const batch = lastBatch(s);
+  await deleteItem(s.db, OWNER, s.id("program"));
+  await assert.rejects(undoChange(s.db, OWNER, batch), (e) => e instanceof Invalid && /can't be put back/.test(e.message));
+});
+
+test("mark all seen covers only what was on the page", async () => {
+  const s = setup();
+  await setStatus(s.db, CHAT, s.id("app"), "submitted");
+  await setStatus(s.db, CHAT, s.id("cv"), "done");
+  const [newest] = await listChanges(s.db, { unseen: true });
+  await setStatus(s.db, CHAT, s.id("program"), "researching");
+  await markSeen(s.db, newest.id);
+  const summaries = async () => (await listChanges(s.db, { unseen: true })).map((c) => c.summary);
+  assert.deepEqual(await summaries(), ['Moved "Example MSc" from in_progress to researching']);
+  await markSeen(s.db, 0); // never backwards
+  assert.equal((await summaries()).length, 1);
+});
+
+test("site edits are listed but never unseen, and an undone change is no longer new", async () => {
+  const s = setup();
+  await setStatus(s.db, OWNER, s.id("cv"), "done");
+  await setStatus(s.db, CHAT, s.id("app"), "submitted");
+  assert.deepEqual((await listChanges(s.db, { unseen: true })).map((c) => c.via), ["chat"]);
+  await undoChange(s.db, OWNER, lastBatch(s));
+  assert.deepEqual(await listChanges(s.db, { unseen: true }), []);
+  assert.deepEqual((await listChanges(s.db, {})).map((c) => [c.via, c.undoable]), [["site", true], ["chat", false], ["site", true]]);
+});
+
+test("a journal entry's text is shown with its change", async () => {
+  const s = setup();
+  await record(s.db, CHAT, "Added a journal entry to Health", [s.db.prepare("INSERT INTO hq_journal (day, area, text) VALUES ('2026-12-01', 'health', ?)").bind("Slept better ".repeat(30))]);
+  const [c] = await listChanges(s.db, {});
+  assert.equal(c.area, "health");
+  assert.equal(c.detail.length, 200);
+  assert.match(c.detail, /^Slept better/);
+});
+
+test("history older than 180 days is pruned with its rows; 180 days exactly stays", async () => {
+  const s = setup();
+  for (const ext of ["app", "cv", "program"]) await setStatus(s.db, CHAT, s.id(ext), "done");
+  const batches = s.all("SELECT batch FROM hq_history ORDER BY id").map((r) => r.batch);
+  const age = (batch, at) => s.raw.prepare("UPDATE hq_history SET at = ? WHERE batch = ?").run(at, batch);
+  age(batches[0], "2026-06-24 23:59:59"); // 181 days before 22 Dec
+  age(batches[1], "2026-06-25 00:00:00"); // 180
+  assert.equal(await pruneHistory(s.db, "2026-12-22"), 1);
+  assert.deepEqual(s.all("SELECT batch FROM hq_history ORDER BY id").map((r) => r.batch), batches.slice(1));
+  assert.deepEqual([...new Set(s.all("SELECT batch FROM hq_history_rows ORDER BY id").map((r) => r.batch))], batches.slice(1));
 });

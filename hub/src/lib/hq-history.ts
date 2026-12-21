@@ -5,7 +5,9 @@
 // remember to do it. The triggers run only while hq_state.recording holds a batch id, which
 // record() sets and clears inside the same database batch as the write.
 
+import { addDays } from "./hq.ts";
 import { logStatement } from "./log.ts";
+import { Invalid } from "./validate.ts";
 
 /** The recorded tables, parents first, with their columns in table order. */
 export const HISTORY_TABLES: Record<string, { key: string[]; columns: string[] }> = {
@@ -108,4 +110,201 @@ export async function record(
     ...(opts.log === false ? [] : [logStatement(db, who, "hq", summary)]),
   ]);
   return results.slice(2, 2 + statements.length);
+}
+
+// --- the review list ---------------------------------------------------------------------------
+
+export interface Change {
+  id: number;
+  batch: string;
+  at: string;
+  who: string;
+  via: Via;
+  area: string | null;
+  summary: string;
+  /** A journal entry's text, cut to 200 characters; "" for anything else. */
+  detail: string;
+  undone_at: string | null;
+  undoable: boolean;
+}
+
+/** Changes, newest first. `unseen`: saved by Claude, not undone, and since the owner last marked all seen. */
+export async function listChanges(db: D1Database, opts: { unseen?: boolean; since?: string; limit?: number } = {}): Promise<Change[]> {
+  const where = ["1 = 1"];
+  if (opts.unseen) where.push("h.via != 'site' AND h.undone_at IS NULL AND h.id > COALESCE((SELECT CAST(value AS INTEGER) FROM hq_state WHERE key = 'seen'), 0)");
+  if (opts.since) where.push("h.at >= ?");
+  const { results } = await db
+    .prepare(
+      `SELECT h.id, h.batch, h.at, h.who, h.via, h.area, h.summary, h.undone_at,
+       COALESCE((SELECT substr(${at("hq_journal", "text")}, 1, 200) FROM hq_history_rows r WHERE r.batch = h.batch AND r.tbl = 'hq_journal' ORDER BY r.id LIMIT 1), '') AS detail,
+       EXISTS (SELECT 1 FROM hq_history_rows r WHERE r.batch = h.batch) AS has_rows
+       FROM hq_history h WHERE ${where.join(" AND ")} ORDER BY h.id DESC LIMIT ?`,
+    )
+    .bind(...(opts.since ? [opts.since] : []), opts.limit ?? 100)
+    .all<Omit<Change, "undoable"> & { has_rows: number }>();
+  return results.map(({ has_rows, ...c }) => ({ ...c, undoable: has_rows === 1 && c.undone_at === null }));
+}
+
+/** Marks every change up to `upTo` (the newest one on the page) as seen. Never moves back. */
+export async function markSeen(db: D1Database, upTo: number): Promise<void> {
+  await db
+    .prepare(
+      `INSERT INTO hq_state (key, value) VALUES ('seen', ?)
+       ON CONFLICT (key) DO UPDATE SET value = MAX(CAST(value AS INTEGER), CAST(excluded.value AS INTEGER))`,
+    )
+    .bind(String(upTo))
+    .run();
+}
+
+/** Clears changes older than 180 days. Returns how many. */
+export async function pruneHistory(db: D1Database, today: string): Promise<number> {
+  const cutoff = `${addDays(today, -180)} 00:00:00`;
+  const [, gone] = await db.batch([
+    db.prepare("DELETE FROM hq_history_rows WHERE batch IN (SELECT batch FROM hq_history WHERE at < ?)").bind(cutoff),
+    db.prepare("DELETE FROM hq_history WHERE at < ? RETURNING id").bind(cutoff),
+  ]);
+  return gone.results.length;
+}
+
+// --- undo ----------------------------------------------------------------------------------------
+
+type Value = string | number | null;
+type Row = Record<string, Value>;
+interface RowChange {
+  table: string;
+  key: Value[];
+  before: Row | null;
+  after: Row | null;
+  now: Row | null;
+}
+
+/** Not compared when looking for later changes: they move with every save. */
+const BOOKKEEPING = new Set(["updated_at", "edited_at", "imported_at", "version"]);
+const idOf = (table: string, key: Value[]) => `${table}:${JSON.stringify(key)}`;
+const keyOf = (table: string, row: Row) => HISTORY_TABLES[table].key.map((k) => row[k]);
+/** `t`'s key equals the JSON array in json_each row `k`. */
+const keyMatch = (table: string, alias: string) => HISTORY_TABLES[table].key.map((c, i) => `${alias}.${c} = json_extract(k.value, '$[${i}]')`).join(" AND ");
+
+const differing = (table: string, a: Row, b: Row) => HISTORY_TABLES[table].columns.filter((c) => !BOOKKEEPING.has(c) && a[c] !== b[c]);
+const changedSince = (c: RowChange) => (c.after === null || c.now === null ? c.after !== c.now : differing(c.table, c.after, c.now).length > 0);
+
+/** What a change did to each row, first before to last after, with the row as it is now. */
+async function rowChanges(db: D1Database, batch: string): Promise<RowChange[]> {
+  const { results } = await db
+    .prepare("SELECT tbl, key, before, after FROM hq_history_rows WHERE batch = ? ORDER BY id")
+    .bind(batch)
+    .all<{ tbl: string; key: string; before: string | null; after: string | null }>();
+  const parse = (table: string, json: string | null): Row | null => {
+    if (json === null) return null;
+    const values = JSON.parse(json) as Value[];
+    return Object.fromEntries(HISTORY_TABLES[table].columns.map((c, i) => [c, values[i] ?? null]));
+  };
+  const changes = new Map<string, RowChange>();
+  for (const r of results) {
+    const key = JSON.parse(r.key) as Value[];
+    const seen = changes.get(idOf(r.tbl, key));
+    if (seen) seen.after = parse(r.tbl, r.after);
+    else changes.set(idOf(r.tbl, key), { table: r.tbl, key, before: parse(r.tbl, r.before), after: parse(r.tbl, r.after), now: null });
+  }
+  const list = [...changes.values()].filter((c) => c.before !== null || c.after !== null);
+  const tables = [...new Set(list.map((c) => c.table))];
+  if (tables.length === 0) return [];
+  const current = await db.batch<Row>(
+    tables.map((t) => db.prepare(`SELECT t.* FROM ${t} t JOIN json_each(?) k ON ${keyMatch(t, "t")}`).bind(JSON.stringify(list.filter((c) => c.table === t).map((c) => c.key)))),
+  );
+  tables.forEach((t, i) => {
+    for (const row of current[i].results) {
+      const found = changes.get(idOf(t, keyOf(t, row)));
+      if (found) found.now = row;
+    }
+  });
+  return list;
+}
+
+export interface Conflict {
+  table: string;
+  title: string;
+  fields: { name: string; saved: string; now: string }[];
+}
+
+/** Where a record no longer is as the change left it, for the page to show both versions. */
+export async function changeConflicts(db: D1Database, batch: string): Promise<Conflict[]> {
+  const changed = (await rowChanges(db, batch)).filter(changedSince);
+  const itemIds = changed.flatMap((c) => (typeof c.key[0] === "number" ? [Number((c.now ?? c.after ?? c.before)!.item_id ?? c.key[0])] : []));
+  const { results } = await db.prepare("SELECT id, title FROM hq_items WHERE id IN (SELECT value FROM json_each(?))").bind(JSON.stringify(itemIds)).all<{ id: number; title: string }>();
+  const titles = new Map(results.map((r) => [r.id, r.title]));
+  return changed.map((c) => {
+    const row = (c.now ?? c.after ?? c.before)!;
+    const title = String(row.title ?? row.name ?? titles.get(Number(row.item_id ?? c.key[0])) ?? "");
+    const fields =
+      c.after === null || c.now === null
+        ? [{ name: "record", saved: c.after ? "there" : "removed", now: c.now ? "there" : "removed" }]
+        : differing(c.table, c.after, c.now).map((name) => ({ name, saved: String(c.after![name] ?? ""), now: String(c.now![name] ?? "") }));
+    return { table: c.table, title, fields };
+  });
+}
+
+/** Columns that point at an item or an area. Deleting either would take or orphan these rows. */
+const POINTERS: Record<string, [table: string, column: string][]> = {
+  hq_items: [
+    ["hq_contacts", "item_id"], ["hq_touches", "item_id"], ["hq_letters", "referee_id"], ["hq_letters", "app_id"],
+    ["hq_requirements", "doc_id"], ["hq_requirements", "app_id"], ["hq_links", "from_item"], ["hq_links", "to_item"], ["hq_journal", "item_id"],
+  ],
+  hq_areas: [["hq_items", "area"], ["hq_pages", "area"], ["hq_journal", "area"]],
+};
+
+/**
+ * Puts back what a change replaced. Refused when a record changed again since, or when
+ * undoing would delete something that has since gained records of its own.
+ */
+export async function undoChange(db: D1Database, who: string, batch: string): Promise<void> {
+  const entry = await db.prepare("SELECT summary, undone_at FROM hq_history WHERE batch = ?").bind(batch).first<{ summary: string; undone_at: string | null }>();
+  if (!entry) throw new Invalid("That change was not found.");
+  if (entry.undone_at) throw new Invalid("That change was already undone.");
+  const changes = await rowChanges(db, batch);
+  if (changes.length === 0) throw new Invalid("That change can't be undone.");
+  if (changes.some(changedSince)) throw new Invalid("This changed again since, so it can't be undone here. Open it to compare.");
+
+  const mine = new Set(changes.map((c) => idOf(c.table, c.key)));
+  const pointers = Object.entries(POINTERS).flatMap(([parent, list]) => {
+    const keys = changes.filter((c) => c.table === parent && c.before === null).map((c) => c.key[0]);
+    return keys.length === 0 ? [] : list.map(([table, column]) => ({ table, sql: `SELECT * FROM ${table} WHERE ${column} IN (SELECT value FROM json_each(?))`, keys }));
+  });
+  if (pointers.length > 0) {
+    const found = await db.batch<Row>(pointers.map((p) => db.prepare(p.sql).bind(JSON.stringify(p.keys))));
+    if (found.some((r, i) => r.results.some((row) => !mine.has(idOf(pointers[i].table, keyOf(pointers[i].table, row)))))) {
+      throw new Invalid("Something was added to this since, so undoing it would lose that too.");
+    }
+  }
+
+  // One statement per table: put rows back parents first, then remove added rows children first.
+  // An upsert, never INSERT OR REPLACE, which would delete the row and cascade to its children.
+  const tables = Object.keys(HISTORY_TABLES);
+  const restore = tables.flatMap((table) => {
+    const rows = changes.filter((c) => c.table === table && c.before !== null);
+    if (rows.length === 0) return [];
+    const { key, columns } = HISTORY_TABLES[table];
+    const values = rows.map((c) => columns.map((n) => (n === "version" && c.now ? Number(c.now.version) + 1 : c.before![n])));
+    const others = columns.filter((c) => !key.includes(c));
+    return [
+      db
+        .prepare(
+          `INSERT INTO ${table} (${columns.join(", ")}) SELECT ${columns.map((_, i) => `json_extract(value, '$[${i}]')`).join(", ")} FROM json_each(?) WHERE true
+           ON CONFLICT (${key.join(", ")}) DO ${others.length > 0 ? `UPDATE SET ${others.map((c) => `${c} = excluded.${c}`).join(", ")}` : "NOTHING"}`,
+        )
+        .bind(JSON.stringify(values)),
+    ];
+  });
+  const remove = [...tables].reverse().flatMap((table) => {
+    const keys = changes.filter((c) => c.table === table && c.before === null).map((c) => c.key);
+    return keys.length === 0 ? [] : [db.prepare(`DELETE FROM ${table} WHERE EXISTS (SELECT 1 FROM json_each(?) k WHERE ${keyMatch(table, table)})`).bind(JSON.stringify(keys))];
+  });
+  try {
+    await record(db, who, `Undid: ${entry.summary}`, [...restore, ...remove, db.prepare("UPDATE hq_history SET undone_at = datetime('now') WHERE batch = ?").bind(batch)]);
+  } catch (error) {
+    if (/constraint failed/i.test(String((error as Error).message))) {
+      throw new Invalid("This can't be put back: something it belongs to is gone, or it has been added again since.");
+    }
+    throw error;
+  }
 }
