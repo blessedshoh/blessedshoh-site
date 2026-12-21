@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { buildDigest, digestHtml, digestSubject, digestText, isEmpty, sendDigest } from "../src/lib/hq-digest.ts";
+import { buildDigest, digestHtml, digestSubject, digestText, isEmpty, needsYou, sendDigest } from "../src/lib/hq-digest.ts";
 import { importSql, parseExport } from "../src/lib/hq.ts";
 import { logTouch, markReferee, saveFirm, saveLetter } from "../src/lib/hq-track.ts";
 import { freshDb } from "./d1-shim.mjs";
@@ -150,4 +150,19 @@ test("no email on an empty day, none without setup, and a failed send can be ret
   const failing = { ...env, EMAIL: { send: async () => { throw new Error("mail down"); } } };
   await assert.rejects(sendDigest(failing, "2026-12-06", { manual: false }), /mail down/);
   assert.equal(await sendDigest(env, "2026-12-06", { manual: false }), "sent");
+});
+
+test("30 days overdue still needs you; 31 days is probably out of date", async () => {
+  const { db } = seeded([item("late", dl("2026-12-01")), item("old", dl("2026-11-30"))]);
+  const d = await buildDigest(db, "2026-12-31");
+  assert.deepEqual([titles(d.overdue), titles(d.outOfDate), needsYou(d)], [["late"], ["old"], 1]);
+});
+
+test("what needs you: a week of deadlines, follow-ups due and recent overdue items", async () => {
+  const { db, id } = seeded([
+    item("late", dl("2026-12-01")), item("today", dl(TODAY)), item("in-7", dl("2026-12-11")), item("in-8", dl("2026-12-12")),
+    item("jane", { type: "contact", status: "idea" }),
+  ]);
+  await logTouch(db, "owner@example.com", id("jane"), { day: "2026-11-27", channel: "email", direction: "out", summary: "" });
+  assert.equal(needsYou(await buildDigest(db, TODAY)), 4);
 });

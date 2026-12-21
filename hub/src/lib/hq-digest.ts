@@ -26,6 +26,8 @@ export interface Digest {
   comingUp: DigestEntry[];
   followUps: DigestEntry[];
   goneQuiet: DigestEntry[];
+  /** Overdue by more than 30 days: probably done or dropped, just never updated. */
+  outOfDate: DigestEntry[];
   letters: DigestEntry[];
   testsWaiting: DigestEntry[];
   lastSlots: DigestEntry[];
@@ -43,12 +45,14 @@ export const SECTIONS = [
   ["testsWaiting", "Tests waiting"],
   ["lastSlots", "Last application slots"],
   ["goneQuiet", "Gone quiet"],
+  ["outOfDate", "Probably out of date"],
 ] as const;
 
 const DEADLINE_MILESTONES = new Set([14, 7, 3, 1]);
 const LETTER_MILESTONES = new Set([14, 5]);
 const LETTER_WINDOW = 14;
 const TEST_WAIT_DAYS = 2;
+const OUT_OF_DATE_DAYS = 30;
 const OPEN = OPEN_STATUSES.map((s) => `'${s}'`).join(", ");
 const PRIORITY_ORDER = "CASE priority WHEN 'high' THEN 0 WHEN 'medium' THEN 1 ELSE 2 END";
 
@@ -95,7 +99,9 @@ export async function buildDigest(db: D1Database, today: string): Promise<Digest
   const entry = (r: Row, note: string, inEmail: boolean): DigestEntry => ({
     id: r.id, title: r.title, organization: r.organization, href: itemHref(r.id), day: r.deadline, note, priority: r.priority, inEmail,
   });
-  const overdue = rows.filter((r) => r.deadline! < today).map((r) => entry(r, countdown(today, r.deadline!), r.priority === "high"));
+  const outOfDateBefore = addDays(today, -OUT_OF_DATE_DAYS);
+  const outOfDate = rows.filter((r) => r.deadline! < outOfDateBefore).map((r) => entry(r, countdown(today, r.deadline!), false));
+  const overdue = rows.filter((r) => r.deadline! < today && r.deadline! >= outOfDateBefore).map((r) => entry(r, countdown(today, r.deadline!), r.priority === "high"));
   const dueToday = rows.filter((r) => r.deadline === today).map((r) => entry(r, "today", true));
   const comingUp = rows
     .filter((r) => r.deadline! > today)
@@ -154,6 +160,7 @@ export async function buildDigest(db: D1Database, today: string): Promise<Digest
     comingUp,
     followUps,
     goneQuiet,
+    outOfDate,
     letters: letterEntries,
     testsWaiting,
     lastSlots,
@@ -161,6 +168,9 @@ export async function buildDigest(db: D1Database, today: string): Promise<Digest
     dueThisWeek: rows.filter((r) => r.deadline! >= today && r.deadline! <= weekAhead).length,
   };
 }
+
+/** How many things need the owner: overdue by up to 30 days, due within a week, and follow-ups due. */
+export const needsYou = (d: Digest): number => d.overdue.length + d.dueThisWeek + d.followUps.length;
 
 /** Nothing for the email: no entry it would include, nothing overdue, and not Sunday. */
 export function isEmpty(d: Digest): boolean {

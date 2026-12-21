@@ -1,9 +1,9 @@
 // The areas of life HQ covers, each with a goal and a status Claude keeps up to date, and the
 // journal of what happened in them. Adding an area needs no code.
 
-import { mustBeArea } from "./hq-db.ts";
+import { mustBeArea, upcomingDates, type DateEntry } from "./hq-db.ts";
 import { record } from "./hq-history.ts";
-import { AREA_ID, isoDay, likePattern, oneOf, todayIn } from "./hq.ts";
+import { AREA_ID, BOARD_DEFAULT_TYPES, OPEN_STATUSES, addDays, dayMonth, daysBetween, isoDay, likePattern, oneOf, shanghaiDay, todayIn } from "./hq.ts";
 import { Invalid } from "./validate.ts";
 
 export const MOODS = ["good", "steady", "stuck", "waiting", "unset"] as const;
@@ -160,4 +160,64 @@ export async function listJournal(db: D1Database, opts: { area?: string; q?: str
     .bind(...binds, opts.limit ?? 20)
     .all<JournalEntry>();
   return results;
+}
+
+// --- the front page -----------------------------------------------------------------------------------
+
+export interface AreaCard extends Area {
+  /** Days since the status was set, or null when it never was. */
+  ageDays: number | null;
+  /** No status, or one more than 30 days old. */
+  old: boolean;
+  /** What HQ can count for itself, so it is always current. */
+  facts: string;
+}
+
+const STATUS_DAYS = 30;
+const list = (values: readonly string[]) => values.map((v) => `'${v}'`).join(", "); // fixed lists only, never user input
+const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+
+export async function areaCards(db: D1Database, today: string): Promise<AreaCard[]> {
+  const month = `${today.slice(0, 7)}-01`;
+  const [areas, pipeline, next, people, journal] = await db.batch<Record<string, unknown>>([
+    db.prepare("SELECT * FROM hq_areas WHERE archived = 0 ORDER BY position, name"),
+    db.prepare(
+      `SELECT SUM(status = 'submitted') AS waiting, SUM(status IN ('test', 'interview')) AS interviews, SUM(status = 'offer') AS offers
+       FROM hq_items WHERE area = 'career' AND type IN (${list(BOARD_DEFAULT_TYPES)})`,
+    ),
+    // With MIN(), SQLite takes the other columns from the row holding the minimum.
+    db
+      .prepare(`SELECT area, title, MIN(deadline) AS day FROM hq_items WHERE type != 'contact' AND status IN (${list(OPEN_STATUSES)}) AND deadline >= ? GROUP BY area`)
+      .bind(today),
+    db
+      .prepare(
+        `SELECT (SELECT COUNT(*) FROM hq_items WHERE type = 'contact') AS contacts,
+         (SELECT COUNT(DISTINCT item_id) FROM hq_touches WHERE day BETWEEN ? AND ?) AS spoken`,
+      )
+      .bind(month, today),
+    db.prepare("SELECT area, SUM(milestone = 1 AND day >= ?) AS milestones, MAX(day) AS last FROM hq_journal WHERE day <= ? GROUP BY area").bind(month, today),
+  ]);
+  const { waiting, interviews, offers } = pipeline.results[0] as { waiting: number | null; interviews: number | null; offers: number | null };
+  const { contacts, spoken } = people.results[0] as { contacts: number; spoken: number };
+  const nextOf = new Map((next.results as unknown as { area: string; title: string; day: string }[]).map((r) => [r.area, `next: ${r.title}, ${dayMonth(r.day, today)}`]));
+  const journalOf = new Map((journal.results as unknown as { area: string; milestones: number; last: string }[]).map((r) => [r.area, r]));
+
+  return (areas.results as unknown as Area[]).map((a) => {
+    const j = journalOf.get(a.id);
+    const last = j && `last entry ${dayMonth(j.last, today)}`;
+    const parts =
+      a.id === "career"
+        ? [waiting && `${waiting} waiting`, interviews && plural(interviews, "interview"), offers && plural(offers, "offer"), nextOf.get(a.id)]
+        : a.id === "people"
+          ? [contacts && plural(contacts, "contact"), spoken && `${spoken} spoken to this month`, last]
+          : [j?.milestones && `${plural(j.milestones, "milestone")} this month`, nextOf.get(a.id), last];
+    const ageDays = a.status_at ? Math.max(0, daysBetween(shanghaiDay(a.status_at), today)) : null;
+    return { ...a, ageDays, old: !a.status_line || ageDays === null || ageDays > STATUS_DAYS, facts: parts.filter(Boolean).join(" · ") || "nothing recorded yet" };
+  });
+}
+
+/** What is coming in the next days, over every area. A contact's deadline is an old follow-up date, so it is left out. */
+export async function nextDates(db: D1Database, today: string, days = 30): Promise<DateEntry[]> {
+  const all = await upcomingDates(db, { sources: [], types: [], statuses: [], q: "", unconfirmed: false }, today, addDays(today, days));
+  return all.filter((e) => !(e.type === "contact" && e.field === "deadline"));
 }

@@ -2,12 +2,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { addArea, addJournal, deleteJournal, listAreas, listJournal, setArea } from "../src/lib/hq-areas.ts";
+import { addArea, addJournal, areaCards, deleteJournal, listAreas, listJournal, nextDates, setArea } from "../src/lib/hq-areas.ts";
 import { getItem, listItems, saveItem } from "../src/lib/hq-db.ts";
-import { record } from "../src/lib/hq-history.ts";
-import { logTouch, setStage } from "../src/lib/hq-track.ts";
+import { logTouch } from "../src/lib/hq-track.ts";
 import { applyImport, applyUpdate, parseUpdate } from "../src/lib/hq-update.ts";
-import { filterQuery, filtersFrom, importSql, parseExport } from "../src/lib/hq.ts";
+import { filterQuery, filtersFrom, importSql, parseExport, shanghaiDay } from "../src/lib/hq.ts";
 import { Invalid } from "../src/lib/validate.ts";
 import { dumpHq, freshDb } from "./d1-shim.mjs";
 
@@ -180,4 +179,58 @@ test("journal summaries never contain the text", async () => {
   assert.equal(lastSummary(s), "Added a milestone to Health");
   await deleteJournal(s.db, OWNER, id);
   assert.equal(lastSummary(s), "Removed a milestone from Health");
+});
+
+// --- what the front page knows ------------------------------------------------------------------------
+
+test("a UTC time falls on the Shanghai day", () => {
+  assert.equal(shanghaiDay("2026-12-20 17:00:00"), "2026-12-21");
+  assert.equal(shanghaiDay("2026-12-20 15:59:59"), "2026-12-20");
+});
+
+test("a status is old after 30 days, counted from the Shanghai day it was written", async () => {
+  const s = setup();
+  s.raw.exec("UPDATE hq_areas SET status_line = 'Fine', mood = 'good', status_at = '2026-11-20 17:00:00' WHERE id = 'health'");
+  const health = async (today) => (await areaCards(s.db, today)).find((a) => a.id === "health");
+  assert.deepEqual([(await health("2026-12-21")).ageDays, (await health("2026-12-21")).old], [30, false]);
+  assert.deepEqual([(await health("2026-12-22")).ageDays, (await health("2026-12-22")).old], [31, true]);
+});
+
+test("facts count what is there and leave out zeros", async () => {
+  const s = setup([
+    item("a", { status: "submitted" }), item("b", { type: "program", status: "submitted" }), item("c", { status: "interview" }), item("d", { status: "test" }), item("e", { status: "offer" }),
+    item("msc", { type: "program", title: "Example MSc", dates: { deadline: "2027-01-05" } }), item("later", { dates: { deadline: "2027-02-01" } }), item("past", { dates: { deadline: "2026-12-01" } }),
+    jane, { ...jane, id: "sam", title: "Sam Example" }, item("book", { type: "skill", title: "Example course", dates: { deadline: "2026-12-30" } }),
+  ]);
+  s.raw.exec("UPDATE hq_items SET area = 'projects' WHERE type = 'skill'");
+  await logTouch(s.db, OWNER, s.id("jane"), { ...touch, day: "2026-12-04" });
+  await logTouch(s.db, OWNER, s.id("jane"), { ...touch, day: "2026-12-05" });
+  await logTouch(s.db, OWNER, s.id("sam"), { ...touch, day: "2026-11-30" });
+  const add = (day, area, milestone) => addJournal(s.db, OWNER, { day, area, text: "x", milestone }, "2026-12-22");
+  await add("2026-12-06", "projects", true);
+  await add("2026-11-14", "health", false);
+  await add("2027-03-01", "health", true); // planned, so neither done this month nor the last entry
+  const facts = Object.fromEntries((await areaCards(s.db, "2026-12-22")).map((a) => [a.id, a.facts]));
+  assert.deepEqual(facts, {
+    career: "2 waiting · 2 interviews · 1 offer · next: Example MSc, 5 Jan",
+    projects: "1 milestone this month · next: Example course, 30 Dec · last entry 6 Dec",
+    people: "2 contacts · 1 spoken to this month",
+    health: "last entry 14 Nov",
+  });
+});
+
+test("a new HQ has honest cards", async () => {
+  const cards = await areaCards(setup().db, "2026-12-22");
+  assert.equal(cards.length, 4);
+  for (const c of cards) assert.deepEqual([c.facts, c.old, c.ageDays], ["nothing recorded yet", true, null]);
+  assert.doesNotMatch(JSON.stringify(cards), /NaN|undefined/);
+});
+
+test("the next 30 days covers every area, and leaves out closed items and contacts' old dates", async () => {
+  const s = setup([
+    item("in", { title: "In", dates: { deadline: "2027-01-21" } }), item("out", { dates: { deadline: "2027-01-22" } }),
+    item("sent", { status: "submitted", dates: { deadline: "2027-01-02" } }), { ...jane, dates: { deadline: "2027-01-02" } },
+  ]);
+  await saveItem(s.db, OWNER, null, fields({ title: "Dentist", event: "2026-12-28", area: "health" }));
+  assert.deepEqual((await nextDates(s.db, "2026-12-22")).map((e) => [e.title, e.day]), [["Dentist", "2026-12-28"], ["In", "2027-01-21"]]);
 });

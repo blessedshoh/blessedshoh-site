@@ -379,6 +379,15 @@ export const daysBetween = (from: string, to: string) => Math.round((utc(to) - u
 
 export const addDays = (day: string, n: number) => new Date(utc(day) + n * 86_400_000).toISOString().slice(0, 10);
 
+/** The Shanghai day of a database time ("YYYY-MM-DD HH:MM:SS", UTC). */
+export const shanghaiDay = (utcTime: string) => new Date(Date.parse(`${utcTime.replace(" ", "T")}Z`) + 8 * 3_600_000).toISOString().slice(0, 10);
+
+/** "5 Jan", with the year when the day is more than half a year away. */
+export function dayMonth(day: string, today: string): string {
+  const [, d, month, year] = formatDay(day).split(" ");
+  return Math.abs(daysBetween(today, day)) > 183 ? `${d} ${month} ${year}` : `${d} ${month}`;
+}
+
 /** "Fri 15 Jan 2027" (or "Fri 15 Jan" with `short`). */
 export function formatDay(day: string, short = false): string {
   const parts = new Intl.DateTimeFormat("en-GB", { timeZone: "UTC", weekday: "short", day: "numeric", month: "short", year: "numeric" }).formatToParts(new Date(utc(day)));

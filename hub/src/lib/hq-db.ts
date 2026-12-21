@@ -87,6 +87,13 @@ export async function dateEntries(db: D1Database, f: Filters, from: string, to: 
   return results;
 }
 
+/** Coming up: open deadlines, plus events and decisions on anything not closed. */
+export async function upcomingDates(db: D1Database, f: Filters, from: string, to: string): Promise<DateEntry[]> {
+  return (await dateEntries(db, f, from, to, ["deadline", "event", "decision"])).filter((e) =>
+    e.field === "deadline" ? (OPEN_STATUSES as readonly string[]).includes(e.status) : !["dropped", "rejected"].includes(e.status),
+  );
+}
+
 export async function dashboard(db: D1Database, f: Filters, today: string) {
   const { sql, binds } = filterWhere(f);
   const horizon = addDays(today, 30);
@@ -105,10 +112,7 @@ export async function dashboard(db: D1Database, f: Filters, today: string) {
     db.prepare(`SELECT status, COUNT(*) AS n FROM hq_items WHERE ${sql} GROUP BY status ORDER BY ${STATUS_ORDER}`).bind(...binds),
     db.prepare(`SELECT COUNT(*) AS n FROM hq_items WHERE unconfirmed = 1 AND status NOT IN (${inList(CLOSED)}) AND ${sql}`).bind(...binds),
   ]);
-  // Coming up: open deadlines, plus events and decisions on anything not closed.
-  const upcoming = (await dateEntries(db, f, today, horizon, ["deadline", "event", "decision"])).filter((e) =>
-    e.field === "deadline" ? (OPEN_STATUSES as readonly string[]).includes(e.status) : !["dropped", "rejected"].includes(e.status),
-  );
+  const upcoming = await upcomingDates(db, f, today, horizon);
   return {
     overdue: overdue.results as unknown as HqItem[],
     upcoming,
