@@ -16,6 +16,8 @@
       "migrations_dir": "migrations"
     }
   ],
+  // HQ's documents. The bucket is private: only the hub and the HQ connector can open it.
+  "r2_buckets": [{ "binding": "FILES", "bucket_name": "blessedshoh-hq-files" }],
   "vars": {
     // Cloudflare Access protects /admin. These identify the Access application whose
     // sign-in tokens the hub accepts; they are public values, not secrets.

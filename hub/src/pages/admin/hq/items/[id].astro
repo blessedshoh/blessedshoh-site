@@ -3,8 +3,11 @@
 // /admin/hq/items/new adds an item by hand.
 import "../../../../styles/hq.css";
 import { env } from "cloudflare:workers";
+import HqUpload from "../../../../components/HqUpload.astro";
+import HqVersions from "../../../../components/HqVersions.astro";
 import Admin from "../../../../layouts/Admin.astro";
 import { listAreas } from "../../../../lib/hq-areas.ts";
+import { isStoreOnly, setStoreOnly, versions, type FileVersion } from "../../../../lib/hq-files.ts";
 import { deleteItem, getItem, linksOf, saveItem, type HqItem, type Related } from "../../../../lib/hq-db.ts";
 import {
   DATE_FIELDS,
@@ -64,18 +67,19 @@ if (Astro.request.method === "POST") {
     await deleteItem(env.DB, Astro.locals.admin ?? "", id!);
     return Astro.redirect("/admin/hq/items?done=deleted", 303);
   }
-  // The networking panel on a contact posts these; they don't touch the edit form below.
+  // The networking panel on a contact and the files panel on a document post these; they don't touch the edit form below.
   const CRM: Record<string, (who: string) => Promise<unknown>> = {
     touch: (who) => logTouch(env.DB, who, id!, touchFromForm(form, todayIn())),
     stage: (who) => setStage(env.DB, who, id!, stageFromForm(form)),
     "contact-info": (who) => saveContactInfo(env.DB, who, id!, contactInfoFromForm(form)),
     "referee-on": (who) => markReferee(env.DB, who, id!, true),
     "referee-off": (who) => markReferee(env.DB, who, id!, false),
+    "store-only": (who) => setStoreOnly(env.DB, who, id!, form.get("on") === "1"),
   };
   if (!isNew && action in CRM) {
     try {
       await CRM[action](Astro.locals.admin ?? "");
-      return Astro.redirect(`/admin/hq/items/${id}${filterQuery(filtersFrom(Astro.url.searchParams), { done: "logged" })}#crm`, 303);
+      return Astro.redirect(`/admin/hq/items/${id}${filterQuery(filtersFrom(Astro.url.searchParams), { done: "logged" })}#${action === "store-only" ? "files" : "crm"}`, 303);
     } catch (error) {
       if (!(error instanceof Invalid)) throw error;
       problem = error.message;
@@ -114,6 +118,10 @@ let log: Touch[] = [];
 let firm: Firm | null = null;
 if (stored?.type === "contact") [crm, log] = await Promise.all([contactState(env.DB, stored.id), touches(env.DB, stored.id)]);
 if (stored?.type === "application" && stored.organization) firm = await firmFor(env.DB, stored.organization);
+// An item that was a document once keeps its files, so they show whatever its type is now.
+let files: FileVersion[] = [];
+let storeOnly = false;
+if (stored) [files, storeOnly] = await Promise.all([versions(env.DB, stored.id), isStoreOnly(env.DB, stored.id)]);
 const followUp = crm ? followUpState(crm, today) : null;
 const QUICK_STAGES: Stage[] = ["chat_booked", "chat_done", "referral", "bounced"];
 ---
@@ -259,6 +267,25 @@ const QUICK_STAGES: Stage[] = ["chat_booked", "chat_done", "referral", "bounced"
     </section>
   )}
 
+  {stored && (stored.type === "document" || files.length > 0) && (
+    <section class="panel" id="files">
+      <h2>Files</h2>
+      <HqVersions versions={files} storeOnly={storeOnly} />
+      {stored.type === "document" && (
+        <details class="info" open={files.length === 0}>
+          <summary class="k">Add a version</summary>
+          <HqUpload item={{ id: stored.id, storeOnly }} />
+        </details>
+      )}
+      <form method="post" class="btns store">
+        <input type="hidden" name="action" value="store-only" />
+        <input type="hidden" name="on" value={storeOnly ? "0" : "1"} />
+        <button class="btn" type="submit">{storeOnly ? "Let Claude read the files" : "Make store only"}</button>
+        <span class="help">{storeOnly ? "Store only: Claude sees this item, never its files." : "Claude can list and read these files. Store only hides them; it still sees this item."}</span>
+      </form>
+    </section>
+  )}
+
   <form method="post" class="edit">
     <section class="panel">
       <h2>{isNew ? "New item" : "Edit"}</h2>
@@ -300,7 +327,7 @@ const QUICK_STAGES: Stage[] = ["chat_booked", "chat_done", "referral", "bounced"
   </form>
 
   {!isNew && (
-    <form method="post" class="danger" data-confirm={`Delete "${values.title}"? You can undo this on the Recent page.`}>
+    <form method="post" class="danger" data-confirm={`Delete "${values.title}"${files.length > 0 ? " and its files" : ""}? You can undo this on the Recent page${files.length > 0 ? " for 180 days; after that the files are gone for good" : ""}.`}>
       <button class="btn" name="action" value="delete">Delete item</button>
       <span class="help">Recent can undo this for 180 days. To only keep it out of the way, set its status to Dropped or Done instead.</span>
     </form>

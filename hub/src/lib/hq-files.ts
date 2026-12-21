@@ -14,7 +14,7 @@ const MAX_NOTE = 500;
 
 /** A file name fit to show and to download under: one line, no folders, at most 200 characters. */
 function cleanName(name: string): string {
-  const flat = name.replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/^.*[/\\]/, "").trim();
+  const flat = name.replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\p{Surrogate}/gu, "").replace(/^.*[/\\]/, "").trim();
   const ext = extOf(flat);
   return flat.length <= MAX_NAME ? flat : `${cut(flat, MAX_NAME - ext.length - 1)}.${ext}`;
 }
@@ -65,10 +65,12 @@ export async function addVersion(db: D1Database, who: string, to: Target, f: { k
   const note = (f.note ?? "").trim();
   if (note.length > MAX_NOTE) throw new Invalid(`The note must be ${MAX_NOTE} characters or fewer.`);
   const blob = await db
-    .prepare("SELECT sha256, EXISTS (SELECT 1 FROM hq_files f WHERE f.key = b.key) AS used FROM hq_blobs b WHERE key = ?")
+    .prepare("SELECT b.sha256, f.id, f.item_id AS item, f.number FROM hq_blobs b LEFT JOIN hq_files f ON f.key = b.key WHERE b.key = ?")
     .bind(f.key)
-    .first<{ sha256: string; used: number }>();
-  if (!blob || blob.used) throw new Invalid("That upload was not found. Upload the file again.");
+    .first<{ sha256: string; id: number | null; item: number; number: number }>();
+  // Already saved, and the answer was lost on the way: give it again instead of a second copy.
+  if (blob?.id && (!("item" in to) || to.item === blob.item)) return { item: blob.item, id: blob.id, number: blob.number, same: false };
+  if (!blob || blob.id) throw new Invalid("That upload was not found. Upload the file again.");
 
   const trimmed = f.text.trim();
   const text = cut(trimmed, MAX_TEXT);

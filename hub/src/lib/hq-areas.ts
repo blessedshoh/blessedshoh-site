@@ -24,7 +24,7 @@ export interface Area {
 
 /** Ids that are already addresses under /admin/hq (or will be), so no area can take them. */
 const RESERVED = new Set([
-  "today", "board", "calendar", "items", "documents", "files", "referees", "contacts", "firms", "import", "recent", "pages", "timeline", "me", "new",
+  "home", "today", "board", "calendar", "items", "documents", "files", "referees", "contacts", "firms", "import", "recent", "pages", "timeline", "me", "new",
 ]);
 
 function limited(value: string, max: number, what: string): string {

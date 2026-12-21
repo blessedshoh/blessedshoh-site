@@ -1,0 +1,204 @@
+---
+// Uploads one file as a version of a document. The browser takes the text out and works out the
+// checksum, because the Worker has neither the time nor the memory to. Parts of the page marked
+// data-refresh are shown again afterwards, so nothing typed elsewhere on it is lost.
+import type { Area } from "../lib/hq-areas.ts";
+import { FILE_TYPES, MAX_BYTES } from "../lib/hq-file-kinds.ts";
+import type { DocumentRow } from "../lib/hq-files.ts";
+
+interface Props {
+  /** Fixes the form to one document, for its own page. */
+  item?: { id: number; storeOnly: boolean };
+  /** What the owner can pick from otherwise. */
+  documents?: DocumentRow[];
+  areas?: Area[];
+}
+
+const { item, documents = [], areas = [] } = Astro.props;
+const byTitle = [...documents].sort((a, b) => a.title.localeCompare(b.title));
+---
+
+<form class="hq-upload" data-item={item?.id} data-store-only={item?.storeOnly ? "1" : undefined}>
+  <label class="row">
+    <span>File</span>
+    <input class="field file" type="file" name="file" required accept={Object.keys(FILE_TYPES).map((e) => `.${e}`).join(",")} />
+    <span class="help">Pick a file or drop it on the box. PDF, Word, text or an image, up to {MAX_BYTES / 1024 / 1024} MB.</span>
+  </label>
+  {!item && (
+    <>
+      <label class="row"><span>Save as</span>
+        <select class="field" name="item" id="hq-upload-item" data-refresh>
+          <option value="">A new document</option>
+          <optgroup label="A new version of">
+            {byTitle.map((d) => <option value={d.id} data-store-only={d.store_only ? "1" : undefined}>{d.title}{d.latest && ` (version ${d.latest.number})`}</option>)}
+          </optgroup>
+        </select>
+      </label>
+      <div class="fresh">
+        <div class="hq-inline">
+          <label class="row"><span>Title</span><input class="field" name="title" maxlength="300" required /></label>
+          <label class="row"><span>Area</span><select class="field" name="area">{areas.map((a) => <option value={a.id}>{a.name}</option>)}</select></label>
+        </div>
+        <label class="check"><input type="checkbox" name="store_only" /><span>Store only: Claude sees the title, never the file.</span></label>
+      </div>
+    </>
+  )}
+  <label class="row"><span>Note</span><input class="field" name="note" maxlength="500" placeholder="e.g. one page, for research roles" /></label>
+  <div class="btns">
+    <button class="btn solid" type="submit" disabled>Upload</button>
+    <span class="state" role="status"></span>
+  </div>
+  <noscript><p class="help">Uploading needs JavaScript.</p></noscript>
+</form>
+
+<script>
+  import { READ_NOTES, extractText } from "../lib/hq-extract.ts";
+  import { MAX_BYTES, MAX_TEXT, extOf } from "../lib/hq-file-kinds.ts";
+
+  /** Something to tell the owner. `again`: the upload itself is fine and can be used again. */
+  class Problem extends Error {
+    constructor(message: string, readonly again = false) {
+      super(message);
+    }
+  }
+
+  async function answerOf<T>(status: number, body: string): Promise<T> {
+    let answer: (T & { problem?: string }) | null = null;
+    try {
+      answer = JSON.parse(body);
+    } catch {
+      // Not from HQ: a sign-in page or a server error.
+    }
+    if (status === 200 && answer) return answer;
+    if (answer?.problem) throw new Problem(answer.problem);
+    if (status >= 500) throw new Problem("The site had a problem. Try again.", true);
+    throw new Problem("You may be signed out. Open HQ in another tab to sign in, then try again.", true);
+  }
+
+  // XMLHttpRequest, because fetch can't report how far an upload has got.
+  const send = (file: File, ext: string, sha256: string, progress: (part: number) => void) =>
+    new Promise<{ key: string }>((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open("PUT", "/admin/hq/files/upload");
+      xhr.setRequestHeader("x-hq-ext", ext);
+      xhr.setRequestHeader("x-hq-sha256", sha256);
+      xhr.upload.addEventListener("progress", (e) => progress(e.loaded / file.size));
+      xhr.addEventListener("load", () => answerOf<{ key: string }>(xhr.status, xhr.responseText).then(resolve, reject));
+      xhr.addEventListener("error", () => reject(new Problem("The connection broke. Try again.")));
+      xhr.send(new Blob([file], { type: "application/octet-stream" }));
+    });
+
+  /** Shows the parts marked data-refresh again, from a fresh copy of this page. */
+  async function refresh() {
+    const page = new DOMParser().parseFromString(await (await fetch(location.href)).text(), "text/html");
+    for (const old of document.querySelectorAll("[data-refresh]")) {
+      const now = page.getElementById(old.id);
+      if (now) old.replaceWith(document.importNode(now, true));
+    }
+  }
+
+  for (const form of document.querySelectorAll<HTMLFormElement>(".hq-upload")) {
+    const field = <T extends HTMLElement>(name: string) => form.elements.namedItem(name) as T | null;
+    const button = form.querySelector<HTMLButtonElement>("button[type=submit]")!;
+    const state = form.querySelector<HTMLElement>(".state")!;
+    const fresh = form.querySelector<HTMLElement>(".fresh");
+    const input = field<HTMLInputElement>("file")!;
+    const title = field<HTMLInputElement>("title");
+    let titled = false;
+    /** The last upload, kept so that a retry doesn't send the same file again. */
+    let done: { file: File; key: string; text: string; note: string } | null = null;
+
+    const say = (text: string, bad = false) => {
+      state.textContent = text;
+      state.classList.toggle("bad", bad);
+    };
+    const isNew = () => fresh !== null && field<HTMLSelectElement>("item")!.value === "";
+    const show = () => {
+      if (!fresh) return;
+      fresh.hidden = !isNew();
+      title!.disabled = fresh.hidden;
+    };
+    form.addEventListener("change", (event) => {
+      if (event.target === input) {
+        say("");
+        button.textContent = "Upload";
+        const name = input.files?.[0]?.name ?? "";
+        if (title && !titled) title.value = name.replace(/\.[^.]*$/, "").replace(/[_\s]+/g, " ").trim().slice(0, 300);
+      }
+      show();
+    });
+    title?.addEventListener("input", () => (titled = title.value !== ""));
+
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const file = input.files?.[0];
+      if (!file || button.disabled) return;
+      button.disabled = true;
+      try {
+        const ext = extOf(file.name);
+        if (file.size === 0) throw new Problem("The file is empty.");
+        if (file.size > MAX_BYTES) throw new Problem(`The file is ${(file.size / 1024 / 1024).toFixed(1)} MB; the limit is ${MAX_BYTES / 1024 / 1024} MB.`);
+        if (done?.file !== file) {
+          say("Reading the text…");
+          const bytes = await file.arrayBuffer().catch(() => {
+            throw new Problem("The file couldn't be opened. Pick it again.");
+          });
+          const { text, why } = await extractText(bytes, ext);
+          const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+          const sha256 = [...digest].map((b) => b.toString(16).padStart(2, "0")).join("");
+          say("Uploading…");
+          const { key } = await send(file, ext, sha256, (part) => say(`Uploading… ${Math.min(100, Math.round(part * 100))}%`));
+          // A little over the limit is enough for the server to see that the text was cut.
+          done = { file, key, text: text.slice(0, MAX_TEXT + 1000), note: why && READ_NOTES[why] };
+        }
+        say("Saving…");
+        const select = field<HTMLSelectElement>("item");
+        const chosen = isNew()
+          ? { title: title!.value, area: field<HTMLSelectElement>("area")!.value, store_only: field<HTMLInputElement>("store_only")!.checked }
+          : { item: Number(form.dataset.item ?? select!.value) };
+        const response = await fetch("/admin/hq/files/versions", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ key: done.key, name: file.name, note: field<HTMLInputElement>("note")!.value, text: done.text, ...chosen }),
+        }).catch(() => {
+          throw new Problem("The connection broke. Try again.", true);
+        });
+        const saved = await answerOf<{ item: number; number: number; same: boolean }>(response.status, await response.text());
+        const hidden = "title" in chosen ? chosen.store_only : (form.dataset.storeOnly ?? select?.selectedOptions[0]?.dataset.storeOnly) === "1";
+        const name = "title" in chosen ? chosen.title.trim() : (select?.selectedOptions[0]?.textContent?.replace(/ \(version \d+\)$/, "") ?? document.querySelector("h1")?.textContent ?? "this document");
+        const words = saved.same ? `This is already the newest version (${saved.number}) of ${name}, so nothing was added.` : `Saved as version ${saved.number} of ${name}.`;
+        const note = done.note && !hidden ? ` ${done.note}` : "";
+        done = null;
+        titled = false;
+        form.reset();
+        button.textContent = "Upload";
+        say(words + note);
+        await refresh().catch(() => undefined);
+        show();
+      } catch (error) {
+        if (!(error instanceof Problem && error.again)) done = null;
+        button.textContent = "Try again";
+        say(error instanceof Error ? error.message : "Something went wrong. Try again.", true);
+      } finally {
+        button.disabled = false;
+      }
+    });
+    button.disabled = false;
+    show();
+  }
+</script>
+
+<style>
+  .file {
+    padding: 22px 14px;
+    border-style: dashed;
+    cursor: pointer;
+  }
+  .state {
+    font-size: 14px;
+    color: var(--soft);
+  }
+  .state.bad {
+    color: var(--loss);
+  }
+</style>

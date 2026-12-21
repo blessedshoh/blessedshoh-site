@@ -1,0 +1,37 @@
+---
+// A document's versions, newest first, each to open or download.
+import { FILE_TYPES, readLabel, sizeText } from "../lib/hq-file-kinds.ts";
+import type { FileVersion } from "../lib/hq-files.ts";
+import { viaOf } from "../lib/hq-history.ts";
+import { formatDay, shanghaiDay } from "../lib/hq.ts";
+
+interface Props {
+  versions: FileVersion[];
+  storeOnly: boolean;
+}
+
+const { versions, storeOnly } = Astro.props;
+---
+
+<ul class="hq-list" id="hq-versions" data-refresh>
+  {versions.length === 0 && <li class="empty">No file yet.</li>}
+  {versions.map((v) => (
+    <li id={`version-${v.number}`}>
+      <span class="name">
+        <span class="hq-tag">v{v.number}</span>{" "}
+        {FILE_TYPES[v.ext].inline ? <a class="title" href={`/admin/hq/files/${v.id}`} target="_blank" rel="noopener">{v.name}</a> : <span class="title">{v.name}</span>}
+      </span>
+      <span class="side"><a href={`/admin/hq/files/${v.id}?download`}>Download</a></span>
+      <span class="sub">
+        {v.note && <>{v.note} · </>}{sizeText(v.size)} · {formatDay(shanghaiDay(v.created_at))} · {viaOf(v.who) === "site" ? "by you" : "by Claude"} · {readLabel(v.text_state, storeOnly)}
+      </span>
+    </li>
+  ))}
+</ul>
+
+<style>
+  .name {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+</style>

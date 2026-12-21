@@ -130,7 +130,7 @@ test("a new area comes with a notes page; a reserved or taken name is refused", 
   assert.equal(await addArea(s.db, OWNER, " Side Business "), "side-business");
   assert.deepEqual((await listAreas(s.db)).map((a) => a.id), ["career", "projects", "people", "health", "side-business"]);
   assert.deepEqual(s.all("SELECT title, area FROM hq_pages WHERE slug = 'side-business'"), [{ title: "Side Business notes", area: "side-business" }]);
-  for (const name of ["Board", "Health", "Me", "New", "  ", "!!!"]) await assert.rejects(addArea(s.db, OWNER, name), Invalid, name);
+  for (const name of ["Home", "Board", "Health", "Me", "New", "  ", "!!!"]) await assert.rejects(addArea(s.db, OWNER, name), Invalid, name);
 });
 
 test("an area can be renamed and archived, except that career stays", async () => {

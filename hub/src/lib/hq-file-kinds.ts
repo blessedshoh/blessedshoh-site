@@ -39,3 +39,11 @@ export function extOf(name: string): string {
   if (!Object.hasOwn(FILE_TYPES, ext)) throw new Invalid(`HQ takes these files: ${Object.keys(FILE_TYPES).map((e) => `.${e}`).join(", ")}.`);
   return ext;
 }
+
+/** "340 KB", "1.2 MB". */
+export const sizeText = (bytes: number) =>
+  bytes < 1024 ? `${bytes} B` : bytes < 1024 * 1024 ? `${Math.round(bytes / 1024)} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+
+/** Whether Claude can read a version, for the owner's pages. */
+export const readLabel = (state: "ok" | "cut" | "none", storeOnly: boolean) =>
+  storeOnly ? "Store only" : state === "ok" ? "Claude can read it" : state === "cut" ? "Claude can read the first part" : "Claude can't read this one";
