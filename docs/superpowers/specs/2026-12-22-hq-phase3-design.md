@@ -71,6 +71,8 @@ Each stage gets its own plan, and is usable before the next begins.
 | 3 | Timeline |
 | 4 | Email and calendar sweep |
 
+The owner chose on 2026-12-22 to build stage 4 before stage 3.
+
 **(call)** The email change moves from the last stage to the first. It is small, and the daily email is the part that fits least.
 
 ## Stage 1: areas, front page, Claude as the keeper
