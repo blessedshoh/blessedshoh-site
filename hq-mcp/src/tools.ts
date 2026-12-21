@@ -11,6 +11,7 @@ import { FILE_TYPES, MAX_TEXT, sizeText } from "../../hub/src/lib/hq-file-kinds.
 import { addVersion, isStoreOnly, listDocuments, readText, readableVersions, searchTexts, storeFile, versions, type FileVersion } from "../../hub/src/lib/hq-files.ts";
 import { listChanges } from "../../hub/src/lib/hq-history.ts";
 import { editBody, getPage, savePage, searchPages, type Page } from "../../hub/src/lib/hq-pages.ts";
+import { SWEEP_WHO, finishSweep, sweepAge, sweepWindow } from "../../hub/src/lib/hq-sweep.ts";
 import { contactState, firms, logTouch, saveCell, saveFirm, saveLetter, setStage, touches } from "../../hub/src/lib/hq-track.ts";
 import { applyUpdate, parseUpdate, previewUpdate, updateSummary } from "../../hub/src/lib/hq-update.ts";
 import {
@@ -25,6 +26,7 @@ import {
   STATUSES,
   TYPES,
   DATE_LABELS,
+  ago,
   countdown,
   followUpState,
   isoDay,
@@ -216,6 +218,13 @@ function asForm(it: HqItem, change: Record<string, unknown>): FormData {
 
 // --- the tools -----------------------------------------------------------------------------------
 
+/** The write tools the scheduled email sweep may use. Not pages, goals, documents or firms: what an email says must not get into those. */
+export const SWEEP_TOOLS = ["hq_add_item", "hq_update_item", "hq_log_touch", "hq_set_stage", "hq_set_letter", "hq_set_area", "hq_log"] as const;
+const bySweep = { sweep: z.boolean().optional().describe("Only the scheduled email sweep sets this, to true") };
+
+/** "2026-12-23 20:00" in Shanghai, from seconds since 1970. */
+const shanghaiTime = (seconds: number) => new Date((seconds + 8 * 3600) * 1000).toISOString().slice(0, 16).replace("T", " ");
+
 /** How much of the Me page hq_overview shows. */
 const ME_LIMIT = 8000;
 
@@ -224,6 +233,8 @@ const READ_PART = 20_000;
 
 export function toolDefs(db: D1Database, files: R2Bucket, who = "claude-connector"): ToolDef[] {
   const today = () => todayIn();
+  /** Who a change is recorded under. */
+  const by = (a: { sweep?: boolean }) => (a.sweep ? SWEEP_WHO : who);
   const itemFields = {
     organization: z.string().max(300).optional(),
     priority: z.enum(PRIORITIES).optional(),
@@ -247,7 +258,7 @@ export function toolDefs(db: D1Database, files: R2Bucket, who = "claude-connecto
       write: false,
       async run() {
         const t = today();
-        const [me, areas, next, digest, changes] = await Promise.all([getPage(db, "me"), areaCards(db, t), nextDates(db, t), buildDigest(db, t), listChanges(db, { limit: 10 })]);
+        const [me, areas, next, digest, changes, swept] = await Promise.all([getPage(db, "me"), areaCards(db, t), nextDates(db, t), buildDigest(db, t), listChanges(db, { limit: 10 }), sweepAge(db, t)]);
         const body = me?.body ?? "";
         const cut = body.length > ME_LIMIT;
         const about = isBlank(body)
@@ -271,6 +282,7 @@ export function toolDefs(db: D1Database, files: R2Bucket, who = "claude-connecto
           ...(changes.length > 0
             ? changes.map((c) => `- ${shanghaiDay(c.at)} ${c.summary} (${c.via === "site" ? "by the owner" : c.via === "sweep" ? "from the email sweep" : "from a chat"}${c.undone_at ? "; the owner undid this" : ""})`)
             : ["No changes yet."]),
+          ...(swept === null ? [] : ["", `Email last checked for HQ: ${ago(swept)}`]),
           "",
           `${HQ_BASE}/admin/hq`,
         ].join("\n");
@@ -373,16 +385,16 @@ export function toolDefs(db: D1Database, files: R2Bucket, who = "claude-connecto
       name: "hq_add_item",
       title: "Add an HQ item",
       description: "Add a new item (an application, contact, task, deadline and so on). Search first so you don't add a duplicate.",
-      input: { type: z.enum(TYPES), title: z.string().min(1).max(300), status: z.enum(STATUSES), ...itemFields },
+      input: { type: z.enum(TYPES), title: z.string().min(1).max(300), status: z.enum(STATUSES), ...itemFields, ...bySweep },
       write: true,
       async run(a) {
         const form = new FormData();
-        for (const [k, v] of Object.entries(a)) if (v !== undefined && v !== null && k !== "links") form.set(k, String(v));
+        for (const [k, v] of Object.entries(a)) if (v !== undefined && v !== null && k !== "links" && k !== "sweep") form.set(k, String(v));
         form.set("priority", a.priority ?? "medium");
         form.set("links", (a.links ?? []).join("\n"));
         if (/\bUNCONFIRMED\b/.test(a.details ?? "")) form.set("unconfirmed", "1");
         const input: ItemInput = itemFromForm(form);
-        const id = await saveItem(db, who, null, input);
+        const id = await saveItem(db, by(a), null, input);
         return `Added #${id} "${input.title}" (${input.type}, ${input.status}): ${link(id)}`;
       },
     }),
@@ -398,15 +410,16 @@ export function toolDefs(db: D1Database, files: R2Bucket, who = "claude-connecto
         title: z.string().min(1).max(300).optional(),
         status: z.enum(STATUSES).optional(),
         ...itemFields,
+        ...bySweep,
       },
       write: true,
       async run(a) {
         const it = await resolve(db, a.item, a.source);
-        const { item: _item, source: _source, ...change } = a;
+        const { item: _item, source: _source, sweep: _sweep, ...change } = a;
         const changed = Object.keys(change).filter((k) => change[k as keyof typeof change] !== undefined);
         if (changed.length === 0) return `Nothing to change on #${it.id}.`;
         const input = itemFromForm(asForm(it, change));
-        await saveItem(db, who, it.id, input);
+        await saveItem(db, by(a), it.id, input);
         return `Updated #${it.id} "${input.title}" (${changed.join(", ")}): ${link(it.id)}`;
       },
     }),
@@ -422,11 +435,17 @@ export function toolDefs(db: D1Database, files: R2Bucket, who = "claude-connecto
         channel: z.enum(CHANNELS).optional().describe("Default email"),
         day: z.string().optional().describe("YYYY-MM-DD; default today in Shanghai"),
         summary: z.string().max(1000).optional(),
+        ...bySweep,
       },
       write: true,
       async run(a) {
         const it = await resolve(db, a.contact, a.source);
-        const s = await logTouch(db, who, it.id, { day: isoDay(a.day ?? "", "day") ?? today(), channel: a.channel ?? "email", direction: a.direction, summary: a.summary ?? "" });
+        const t = { day: isoDay(a.day ?? "", "day") ?? today(), channel: a.channel ?? "email", direction: a.direction, summary: a.summary ?? "" };
+        // A sweep that broke off reads the same mail again.
+        if (a.sweep && (await db.prepare("SELECT 1 FROM hq_touches WHERE item_id = ? AND day = ? AND channel = ? AND direction = ?").bind(it.id, t.day, t.channel, t.direction).first())) {
+          return `Already logged for #${it.id} ${it.title} on ${t.day}.`;
+        }
+        const s = await logTouch(db, by(a), it.id, t);
         return `Logged for #${it.id} ${it.title}. Stage now ${s.stage}${s.follow_up ? `; follow up on ${s.follow_up}` : ""}.`;
       },
     }),
@@ -435,11 +454,11 @@ export function toolDefs(db: D1Database, files: R2Bucket, who = "claude-connecto
       name: "hq_set_stage",
       title: "Set a contact's networking stage",
       description: "Move a contact to a networking stage, such as chat_booked after a call is arranged or no_reply after one follow-up with no answer.",
-      input: { contact: ref, source: sourceHint, stage: z.enum(STAGES) },
+      input: { contact: ref, source: sourceHint, stage: z.enum(STAGES), ...bySweep },
       write: true,
       async run(a) {
         const it = await resolve(db, a.contact, a.source);
-        await setStage(db, who, it.id, a.stage);
+        await setStage(db, by(a), it.id, a.stage);
         return `#${it.id} ${it.title} is now at stage ${a.stage}.`;
       },
     }),
@@ -457,6 +476,7 @@ export function toolDefs(db: D1Database, files: R2Bucket, who = "claude-connecto
         reminded_on: day,
         submitted_on: day,
         note: z.string().max(1000).optional(),
+        ...bySweep,
       },
       write: true,
       async run(a) {
@@ -466,7 +486,7 @@ export function toolDefs(db: D1Database, files: R2Bucket, who = "claude-connecto
         for (const k of ["due", "requested_on", "reminded_on", "submitted_on"] as const) if (a[k] !== undefined) patch[k] = isoDay(a[k] ?? "", k);
         if (a.status) patch.status = a.status;
         if (a.note !== undefined) patch.note = a.note;
-        await saveLetter(db, who, r.id, app.id, patch);
+        await saveLetter(db, by(a), r.id, app.id, patch);
         return `Letter from #${r.id} ${r.title} for #${app.id} ${app.title} saved${a.status ? `: ${a.status}` : ""}.`;
       },
     }),
@@ -580,11 +600,12 @@ export function toolDefs(db: D1Database, files: R2Bucket, who = "claude-connecto
       name: "hq_set_area",
       title: "Update where an area stands",
       description: "Set an area's status (one plain sentence on where things stand), its mood, or its goal. Refresh the status whenever something in the area changes; HQ shows how old it is, and a mood alone doesn't make an old sentence current. Only the fields given change.",
-      input: { area: areaId, status: z.string().min(1).max(300).optional(), mood: z.enum(MOODS).optional(), goal: z.string().max(500).optional() },
+      input: { area: areaId, status: z.string().min(1).max(300).optional(), mood: z.enum(MOODS).optional(), goal: z.string().max(500).optional(), ...bySweep },
       write: true,
       async run(a) {
+        if (a.sweep && a.goal !== undefined) throw new Invalid("The email sweep can't change an area's goal: that is the owner's to decide.");
         const id = await knownArea(db, a.area);
-        await setArea(db, who, id, { status_line: a.status, mood: a.mood, goal: a.goal });
+        await setArea(db, by(a), id, { status_line: a.status, mood: a.mood, goal: a.goal });
         const card = (await areaCards(db, today())).find((x) => x.id === id);
         if (card) return areaLine(card);
         const area = (await listAreas(db, true)).find((x) => x.id === id);
@@ -602,13 +623,14 @@ export function toolDefs(db: D1Database, files: R2Bucket, who = "claude-connecto
         day: z.string().optional().describe("YYYY-MM-DD; default today in Shanghai"),
         milestone: z.boolean().optional(),
         item: ref.optional().describe("An item it is about, by HQ id or export id"),
+        ...bySweep,
       },
       write: true,
       async run(a) {
         const area = await knownArea(db, a.area);
         const it = a.item === undefined ? null : await resolve(db, a.item);
         const day = isoDay(a.day ?? "", "day") ?? today();
-        await addJournal(db, who, { area, text: a.text, day, milestone: a.milestone ?? false, item_id: it?.id ?? null }, today());
+        await addJournal(db, by(a), { area, text: a.text, day, milestone: a.milestone ?? false, item_id: it?.id ?? null }, today());
         return `Added a ${a.milestone ? "milestone" : "journal entry"} to ${area} for ${day}.`;
       },
     }),
@@ -700,6 +722,37 @@ export function toolDefs(db: D1Database, files: R2Bucket, who = "claude-connecto
         });
         const what = `version ${saved.number} of "${title}" (#${saved.item}). ${link(saved.item)}`;
         return saved.same ? `Nothing added: this text is already the newest version, ${what}` : `Saved as ${what}`;
+      },
+    }),
+
+    tool({
+      name: "hq_sweep_start",
+      title: "Start the email sweep",
+      description: "Only for the scheduled email sweep. Gives the stretch of mail to read next, as a Gmail search, and the number hq_sweep_done needs. It changes nothing.",
+      input: {},
+      write: false,
+      async run() {
+        const w = await sweepWindow(db);
+        return [
+          `Read mail from ${shanghaiTime(w.from)} to ${shanghaiTime(w.upTo)} (Shanghai).`,
+          `Gmail search: after:${w.from} before:${w.upTo} -in:drafts -in:spam -in:trash -in:chats`,
+          `When everything in it is recorded, call hq_sweep_done with up_to: ${w.upTo}.`,
+          w.behind
+            ? "More mail is waiting after this window. Finish it, then call hq_sweep_start again."
+            : "This window reaches the present: read the calendar for the next 30 days too.",
+        ].join("\n");
+      },
+    }),
+
+    tool({
+      name: "hq_sweep_done",
+      title: "Finish the email sweep",
+      description: "Only for the scheduled email sweep. Records that all mail up to a time has been read, so the next sweep starts there. Call it only when nothing in the window is left to record.",
+      input: { up_to: z.number().int().positive().describe("The up_to number hq_sweep_start gave") },
+      write: true,
+      async run(a) {
+        const { behind } = await finishSweep(db, a.up_to);
+        return `Email is read up to ${shanghaiTime(a.up_to)} (Shanghai). ${behind ? "More mail is waiting: call hq_sweep_start again." : "HQ is up to date."}`;
       },
     }),
   ];

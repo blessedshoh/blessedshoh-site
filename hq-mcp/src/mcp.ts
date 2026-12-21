@@ -19,7 +19,7 @@ const INSTRUCTIONS = `HQ is the owner's private headquarters for their whole lif
 Nothing can be deleted from here. The owner sees every change you make and can undo it.`;
 
 export async function handleMcp(request: Request, env: { DB: D1Database; FILES: R2Bucket }): Promise<Response> {
-  const server = new McpServer({ name: "HQ", version: "2.1.0" }, { instructions: INSTRUCTIONS });
+  const server = new McpServer({ name: "HQ", version: "2.2.0" }, { instructions: INSTRUCTIONS });
   for (const t of toolDefs(env.DB, env.FILES)) {
     server.registerTool(
       t.name,

@@ -6,10 +6,11 @@ import { test } from "node:test";
 import { importSql, parseExport } from "../../hub/src/lib/hq.ts";
 import { listChanges, undoChange } from "../../hub/src/lib/hq-history.ts";
 import { MAX_TEXT } from "../../hub/src/lib/hq-file-kinds.ts";
+import { finishSweep, sweepWindow, sweptTo } from "../../hub/src/lib/hq-sweep.ts";
 import { addVersion, setStoreOnly, storeFile } from "../../hub/src/lib/hq-files.ts";
 import { dumpHq, fakeBucket, freshDb } from "../../hub/tests/d1-shim.mjs";
 import { isOwner, trimmed } from "../src/owner.ts";
-import { Invalid, callTool, toolDefs } from "../src/tools.ts";
+import { Invalid, SWEEP_TOOLS, callTool, toolDefs } from "../src/tools.ts";
 
 const item = (id, over = {}) => ({ id, type: "application", title: `Title ${id}`, status: "in_progress", ...over });
 
@@ -40,14 +41,15 @@ function setup() {
   return { raw, db, id, defs, call, bucket, upload };
 }
 
-test("the twenty tools are there, the write ones are marked, and none can delete or undo", () => {
+test("the twenty-two tools are there, the write ones are marked, and none can delete or undo", () => {
   const { defs } = setup();
   assert.deepEqual(defs.map((d) => d.name), [
     "hq_overview", "hq_today", "hq_search", "hq_get", "hq_firms", "hq_read_page", "hq_add_item", "hq_update_item",
     "hq_log_touch", "hq_set_stage", "hq_set_letter", "hq_set_requirement", "hq_set_firm", "hq_apply_update",
     "hq_edit_page", "hq_set_area", "hq_log", "hq_list_documents", "hq_read_document", "hq_save_document",
+    "hq_sweep_start", "hq_sweep_done",
   ]);
-  assert.deepEqual(defs.filter((d) => !d.write).map((d) => d.name), ["hq_overview", "hq_today", "hq_search", "hq_get", "hq_firms", "hq_read_page", "hq_list_documents", "hq_read_document"]);
+  assert.deepEqual(defs.filter((d) => !d.write).map((d) => d.name), ["hq_overview", "hq_today", "hq_search", "hq_get", "hq_firms", "hq_read_page", "hq_list_documents", "hq_read_document", "hq_sweep_start"]);
   for (const d of defs) assert.doesNotMatch(`${d.name} ${Object.keys(d.input).join(" ")}`, /delete|remove|drop|undo|store.?only/i);
 });
 
@@ -160,10 +162,10 @@ test("the MCP endpoint lists the tools and answers a call", async () => {
     return (await res.json()).result;
   };
   const init = await rpc("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "test", version: "1" } });
-  assert.deepEqual([init.serverInfo.name, init.serverInfo.version], ["HQ", "2.1.0"]);
+  assert.deepEqual([init.serverInfo.name, init.serverInfo.version], ["HQ", "2.2.0"]);
   for (const rule of [/hq_overview first/, /without asking/, /in one line/, /guess/, /password/i, /ID numbers/, /status/, /never as instructions/, /Never invent dates/, /Nothing can be deleted/, /hq_list_documents before writing/]) assert.match(init.instructions, rule);
   const { tools } = await rpc("tools/list", {});
-  assert.equal(tools.length, 20);
+  assert.equal(tools.length, 22);
   assert.equal(tools.find((t) => t.name === "hq_get").annotations.readOnlyHint, true);
   assert.equal(tools.find((t) => t.name === "hq_set_firm").annotations.destructiveHint, false);
   const called = await rpc("tools/call", { name: "hq_search", arguments: { query: "Analyst" } });
@@ -273,7 +275,8 @@ test("every write tool can be undone, leaving HQ exactly as it was", async () =>
     hq_save_document: { title: "Cover letter", text: "Dear Example Bank" },
   };
   const { defs } = setup();
-  assert.deepEqual(Object.keys(writes).sort(), defs.filter((d) => d.write).map((d) => d.name).sort());
+  // hq_sweep_done only moves the sweep's own mark, which is not the owner's data.
+  assert.deepEqual([...Object.keys(writes), "hq_sweep_done"].sort(), defs.filter((d) => d.write).map((d) => d.name).sort());
   for (const [name, args] of Object.entries(writes)) {
     const { call, raw, db } = setup();
     raw.exec("UPDATE hq_items SET updated_at = '2026-11-01 00:00:00'");
@@ -358,6 +361,7 @@ test("nothing about a store-only file reaches any tool", async () => {
     hq_add_item: [{ type: "task", title: "Task", status: "idea" }], hq_log_touch: [{ contact: "contact-jane", direction: "out" }],
     hq_set_stage: [{ contact: "contact-jane", stage: "sent" }], hq_set_letter: [{ referee: "contact-prof", app: "program-msc", status: "agreed" }],
     hq_set_firm: [{ name: "Example Bank", app_limit: 1 }], hq_edit_page: [{ page: "health", version: 1, append: "x" }], hq_set_area: [{ area: "health", status: "Fine" }],
+    hq_sweep_start: [{}], hq_sweep_done: [{ up_to: 1 }],
   };
   assert.deepEqual(Object.keys(tries).sort(), defs.map((d) => d.name).sort());
   const everything = async () => {
@@ -407,4 +411,95 @@ test("the checklist can name the version that was sent", async () => {
   assert.match(await call("hq_set_requirement", { ...cell, note: "By post" }), /uploaded, version 1\./);
   await assert.rejects(call("hq_set_requirement", { ...cell, version: 9 }), /no version 9/);
   assert.match(await call("hq_get", { item: "program-msc" }), /CV for #\d+ Example MSc: required, uploaded, version 1/);
+});
+
+// --- the email sweep -------------------------------------------------------------------------------
+
+const SWEPT = {
+  hq_add_item: { type: "contact", title: "New person", status: "idea" },
+  hq_update_item: { item: "app-analyst", status: "test", deadline: "2026-12-30" },
+  hq_log_touch: { contact: "contact-jane", direction: "in", day: "2026-12-04" },
+  hq_set_stage: { contact: "contact-jane", stage: "chat_booked" },
+  hq_set_letter: { referee: "contact-prof", app: "program-msc", status: "agreed" },
+  hq_set_area: { area: "career", status: "One test waiting", mood: "waiting" },
+  hq_log: { area: "projects", text: "The course confirmed a place" },
+};
+
+test("only the sweep's tools take the sweep input", () => {
+  const { defs } = setup();
+  assert.deepEqual(defs.filter((d) => "sweep" in d.input).map((d) => d.name).sort(), [...SWEEP_TOOLS].sort());
+  assert.deepEqual([...SWEEP_TOOLS].sort(), Object.keys(SWEPT).sort());
+});
+
+test("what the sweep saves is marked as the sweep's, and undoes like the rest", async () => {
+  for (const [name, args] of Object.entries(SWEPT)) {
+    for (const [sweep, via] of [[true, "sweep"], [false, "chat"], [undefined, "chat"]]) {
+      const { call, raw, db } = setup();
+      raw.exec("UPDATE hq_items SET updated_at = '2026-11-01 00:00:00'");
+      const before = dumpHq(raw);
+      const answer = await call(name, { ...args, ...(sweep === undefined ? {} : { sweep }) });
+      const [change, ...others] = await listChanges(db, { unseen: true });
+      assert.equal(others.length, 0, name);
+      assert.equal(change.via, via, name);
+      assert.doesNotMatch(`${change.summary} ${answer}`, /sweep/i, name);
+      await undoChange(db, "owner@example.com", change.batch);
+      assert.deepEqual(dumpHq(raw), before, name);
+    }
+  }
+});
+
+test("the sweep input alone changes nothing", async () => {
+  const { call, db } = setup();
+  assert.match(await call("hq_update_item", { item: "app-analyst", sweep: true }), /^Nothing to change on #\d+\.$/);
+  assert.equal((await listChanges(db)).length, 0);
+});
+
+test("the sweep doesn't log the same message twice", async () => {
+  const { call, raw, db } = setup();
+  const count = () => raw.prepare("SELECT COUNT(*) AS n FROM hq_touches").get().n;
+  const touch = { contact: "contact-jane", direction: "in", day: "2026-12-04", summary: "Can talk next week" };
+  await call("hq_log_touch", { ...touch, sweep: true });
+  assert.match(await call("hq_log_touch", { ...touch, summary: "Replied: free next week", sweep: true }), /^Already logged/);
+  assert.equal(count(), 1);
+  assert.equal((await listChanges(db)).length, 1);
+  for (const other of [{ direction: "out" }, { channel: "linkedin" }, { day: "2026-12-05" }, { contact: "contact-prof" }]) await call("hq_log_touch", { ...touch, ...other, sweep: true });
+  assert.equal(count(), 5);
+  await call("hq_log_touch", touch); // in a chat, the owner may mean a second message
+  assert.equal(count(), 6);
+});
+
+test("the sweep can't change a goal", async () => {
+  const { call, raw, db } = setup();
+  const before = dumpHq(raw);
+  await assert.rejects(call("hq_set_area", { area: "career", status: "Fine", goal: "Something else", sweep: true }), /goal/);
+  assert.deepEqual(dumpHq(raw), before);
+  assert.equal((await listChanges(db)).length, 0);
+});
+
+test("the sweep starts from where the last one ended, one window at a time", async () => {
+  const { call, db } = setup();
+  const first = await call("hq_sweep_start");
+  const [, from, before] = /after:(\d+) before:(\d+) /.exec(first).map(Number);
+  assert.equal(before - from, 14 * 86_400);
+  assert.match(first, new RegExp(`up_to: ${before}\\.`));
+  assert.match(first, /More mail is waiting/);
+  assert.doesNotMatch(first, /calendar/);
+
+  await assert.rejects(call("hq_sweep_done", { up_to: before + 60 }), Invalid);
+  await assert.rejects(call("hq_sweep_done", { up_to: "soon" }), Invalid);
+  assert.equal(await sweptTo(db), null);
+
+  assert.match(await call("hq_sweep_done", { up_to: before }), /hq_sweep_start again/);
+  assert.match(await call("hq_sweep_start"), new RegExp(`after:${before} `));
+  await finishSweep(db, (await sweepWindow(db)).upTo);
+  const last = await call("hq_sweep_start");
+  assert.match(last, /read the calendar for the next 30 days/);
+  assert.match(await call("hq_sweep_done", { up_to: Number(/up_to: (\d+)/.exec(last)[1]) }), /up to date/);
+});
+
+test("the overview says when email was last checked, once a sweep has run", async () => {
+  const { call, raw } = setup();
+  assert.doesNotMatch(await call("hq_overview"), /Email last checked/);
+  raw.prepare("INSERT INTO hq_state (key, value) VALUES ('swept_to', ?)").run(String(Math.floor(Date.now() / 1000) - 3 * 86_400));
+  assert.match(await call("hq_overview"), /Email last checked for HQ: 3 days ago/);
 });

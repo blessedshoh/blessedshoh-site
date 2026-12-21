@@ -34,7 +34,7 @@ export async function sweepWindow(db: D1Database, now = Date.now()): Promise<Swe
   return { from, upTo, behind: upTo < present };
 }
 
-/** Marks mail as read up to `upTo`, a time inside the current window. The mark never moves back. */
+/** Marks mail as read up to `upTo`, a time inside the current window. The mark never moves back. `behind`: more than the time a sweep takes is still unread. */
 export async function finishSweep(db: D1Database, upTo: number, now = Date.now()): Promise<{ behind: boolean }> {
   const w = await sweepWindow(db, now);
   if (!Number.isInteger(upTo) || upTo < w.from || upTo > w.upTo) throw new Invalid("That is not the up_to number hq_sweep_start gave. Call hq_sweep_start again and use its number.");
@@ -45,7 +45,7 @@ export async function finishSweep(db: D1Database, upTo: number, now = Date.now()
     )
     .bind(String(upTo))
     .run();
-  return { behind: upTo < Math.floor(now / 1000) };
+  return { behind: upTo < Math.floor(now / 1000) - 3600 };
 }
 
 /** Days since the mail HQ has read up to, or null before the first sweep. */

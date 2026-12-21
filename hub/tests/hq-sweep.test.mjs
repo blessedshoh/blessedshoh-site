@@ -36,11 +36,13 @@ test("a time that is not in the window is refused and the mark stays", async () 
   await finishSweep(db, S - 16 * DAY, NOW); // the same answer twice is fine
 });
 
-test("a first sweep that takes a while can still be finished", async () => {
+test("a sweep takes a while: it can still be finished, and the minutes it took are not a backlog", async () => {
   const { db } = freshDb();
-  const { upTo } = await sweepWindow(db, NOW);
-  await finishSweep(db, upTo, NOW + 20 * 60_000);
-  assert.equal(await sweptTo(db), upTo);
+  const later = NOW + 20 * 60_000;
+  assert.deepEqual(await finishSweep(db, (await sweepWindow(db, NOW)).upTo, later), { behind: true }); // two weeks are left
+  await finishSweep(db, (await sweepWindow(db, NOW)).upTo, later);
+  assert.deepEqual(await finishSweep(db, S, later), { behind: false });
+  assert.equal(await sweptTo(db), S);
 });
 
 test("the age counts Shanghai days", async () => {
