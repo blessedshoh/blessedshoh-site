@@ -5,7 +5,8 @@
 import { areaCards, nextDates } from "./hq-areas.ts";
 import { HQ_BASE } from "./hq-digest.ts";
 import { listChanges } from "./hq-history.ts";
-import { DATE_LABELS, OPEN_STATUSES, addDays, countdown, dayMonth } from "./hq.ts";
+import { QUIET_DAYS, sweepAge } from "./hq-sweep.ts";
+import { DATE_LABELS, OPEN_STATUSES, addDays, ago, countdown, dayMonth } from "./hq.ts";
 
 export interface HqEmail {
   kind: "weekly" | "alert";
@@ -47,11 +48,12 @@ async function alertLines(db: D1Database, today: string): Promise<Line[]> {
 }
 
 async function weeklySections(db: D1Database, today: string): Promise<Section[]> {
-  const [areas, changes, next] = await Promise.all([
+  const [areas, changes, next, swept] = await Promise.all([
     areaCards(db, today),
     // Sent at 00:00 UTC, so this is exactly the week since the last one.
     listChanges(db, { since: `${addDays(today, -7)} 00:00:00`, limit: 1000 }),
     nextDates(db, today),
+    sweepAge(db, today),
   ]);
   const added = changes.filter((c) => c.via !== "site" && c.undone_at === null);
   const more = added.length - MAX_CHANGES;
@@ -73,6 +75,7 @@ async function weeklySections(db: D1Database, today: string): Promise<Section[]>
       lines: next.map((e) => ({ text: `${dayMonth(e.day, today)}: ${e.title}${e.field === "deadline" ? "" : ` (${DATE_LABELS[e.field].toLowerCase()})`}`, href: `/admin/hq/items/${e.id}` })),
       empty: "Nothing in the next 30 days.",
     },
+    ...(swept !== null && swept > QUIET_DAYS ? [{ title: "Email check", lines: [{ text: `Email last checked ${ago(swept)}. The sweep may have stopped.` }] }] : []),
   ];
 }
 

@@ -153,3 +153,15 @@ test("no email without setup, and a failed send can be retried", async () => {
   await assert.rejects(sendHqEmail(failing, SUNDAY, { manual: false }), /mail down/);
   assert.equal(await sendHqEmail(env, SUNDAY, { manual: false }), "sent");
 });
+
+test("the weekly email says when the sweep has stopped", async () => {
+  const { raw, db } = seeded([item("soon", dl("2026-12-05"))]);
+  const swept = (day) => raw.prepare("INSERT OR REPLACE INTO hq_state (key, value) VALUES ('swept_to', ?)").run(String(Date.parse(`${day}T12:00:00Z`) / 1000));
+  const text = async (day) => (await buildEmail(db, day)).text;
+  assert.doesNotMatch(await text(SUNDAY), /Email last checked/); // never set up
+  swept("2026-11-26");
+  assert.doesNotMatch(await text(SUNDAY), /Email last checked/); // 10 days
+  swept("2026-11-25");
+  assert.match(await text(SUNDAY), /EMAIL CHECK\n- Email last checked 11 days ago\. The sweep may have stopped\./);
+  assert.doesNotMatch(await text(FRIDAY), /Email last checked/); // an alert is only about deadlines
+});
