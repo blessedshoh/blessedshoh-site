@@ -62,7 +62,7 @@ const dueClass = (day: string) => {
     <>
       <p class="help">
         {missing === 0 ? "Every required document is ready. " : `${missing} required ${missing === 1 ? "document is" : "documents are"} not ready yet. `}
-        Dashed cells come from your exports' links and count as required until you save them.
+        Dashed cells come from your exports' links and count as required until you save them. A cell set to uploaded remembers which version went.
       </p>
       <div class="hq-matrix-wrap">
         <table class="hq-matrix">
@@ -88,6 +88,7 @@ const dueClass = (day: string) => {
                 {m.apps.map((a) => {
                   const cell = m.cells[`${d.id}:${a.id}`];
                   if (!cell) return <td class="none">·</td>;
+                  const files = m.files[d.id] ?? [];
                   return (
                     <td id={`cell-${d.id}-${a.id}`} class:list={["cell", `c-${cell.status}`, `r-${cell.requirement}`, { unsaved: !cell.saved }]} title={cell.note || undefined}>
                       <form method="post" data-auto>
@@ -100,8 +101,15 @@ const dueClass = (day: string) => {
                         <select class="field" name="status" aria-label={`${d.title} for ${a.title}`}>
                           {CELL_STATUSES.map((s) => <option value={s} selected={s === cell.status}>{CELL_LABELS[s]}</option>)}
                         </select>
+                        {files.length > 0 && (
+                          <select class="field" name="file" aria-label={`Version of ${d.title} for ${a.title}`}>
+                            <option value="">No version</option>
+                            {files.map((v, i) => <option value={v.id} selected={v.id === cell.file?.id}>Version {v.number}{i === 0 && " (newest)"}</option>)}
+                          </select>
+                        )}
                         <button class="btn fallback" type="submit">Save</button>
                       </form>
+                      {cell.file && <a class="open" href={`/admin/hq/files/${cell.file.id}`} target="_blank" rel="noopener">Open version {cell.file.number}</a>}
                     </td>
                   );
                 })}

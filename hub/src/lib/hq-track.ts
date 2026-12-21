@@ -78,9 +78,13 @@ const DONE_CELL: readonly CellStatus[] = ["ready", "uploaded"];
 
 /**
  * Rows are documents, columns are open applications, programs and scholarships. A pair
- * appears when an export linked them or a cell was saved; cells are keyed "doc:app".
+ * appears when an export linked them or a cell was saved; cells are keyed "doc:app". `files`
+ * has each document's versions, newest first.
  */
-export async function matrix(db: D1Database, f: Filters): Promise<{ docs: MatrixDoc[]; apps: MatrixApp[]; cells: Record<string, Cell> }> {
+export async function matrix(
+  db: D1Database,
+  f: Filters,
+): Promise<{ docs: MatrixDoc[]; apps: MatrixApp[]; cells: Record<string, Cell>; files: Record<number, { id: number; number: number }[]> }> {
   const { sql, binds } = filterWhere({ ...f, types: [], statuses: [] }, "a");
   const { results: pairs } = await db
     .prepare(
@@ -95,9 +99,9 @@ export async function matrix(db: D1Database, f: Filters): Promise<{ docs: Matrix
     )
     .bind(...binds)
     .all<{ doc_id: number; app_id: number }>();
-  if (pairs.length === 0) return { docs: [], apps: [], cells: {} };
+  if (pairs.length === 0) return { docs: [], apps: [], cells: {}, files: {} };
 
-  const [docs, apps, saved] = await db.batch<Record<string, unknown>>([
+  const [docs, apps, saved, stored] = await db.batch<Record<string, unknown>>([
     db.prepare("SELECT id, title, status, source FROM hq_items WHERE id IN (SELECT value FROM json_each(?)) ORDER BY title").bind(ids(pairs.map((p) => p.doc_id))),
     db
       .prepare(
@@ -105,6 +109,7 @@ export async function matrix(db: D1Database, f: Filters): Promise<{ docs: Matrix
       )
       .bind(ids(pairs.map((p) => p.app_id))),
     db.prepare("SELECT c.doc_id, c.app_id, c.requirement, c.status, c.note, c.file_id, f.number FROM hq_requirements c LEFT JOIN hq_files f ON f.id = c.file_id WHERE c.app_id IN (SELECT value FROM json_each(?))").bind(ids(pairs.map((p) => p.app_id))),
+    db.prepare("SELECT id, item_id, number FROM hq_files WHERE item_id IN (SELECT value FROM json_each(?)) ORDER BY number DESC").bind(ids(pairs.map((p) => p.doc_id))),
   ]);
   const docRows = docs.results as unknown as MatrixDoc[];
   const docStatus = new Map(docRows.map((d) => [d.id, d.status]));
@@ -120,7 +125,9 @@ export async function matrix(db: D1Database, f: Filters): Promise<{ docs: Matrix
     const mine = docRows.map((d) => cells[`${d.id}:${a.id}`]).filter((c) => c && c.requirement === "required");
     return { ...a, required: mine.length, missing: mine.filter((c) => !DONE_CELL.includes(c.status)).length };
   });
-  return { docs: docRows, apps: appRows, cells };
+  const files: Record<number, { id: number; number: number }[]> = {};
+  for (const v of stored.results as unknown as { id: number; item_id: number; number: number }[]) (files[v.item_id] ??= []).push({ id: v.id, number: v.number });
+  return { docs: docRows, apps: appRows, cells, files };
 }
 
 const NEWEST_FILE = "(SELECT id FROM hq_files WHERE item_id = ?1 ORDER BY number DESC LIMIT 1)";

@@ -321,3 +321,17 @@ test("the checklist form can name a version, clear it, or leave it alone", () =>
   assert.deepEqual([form({}), form({ file: "" }), form({ file: "12" })], [undefined, null, 12]);
   for (const bad of ["x", "-1", "1.5"]) assert.throws(() => form({ file: bad }), Invalid);
 });
+
+test("the checklist lists each document's versions, newest first", async () => {
+  const s = setup();
+  const [cv, essay, program] = [s.id("cv"), s.id("essay"), s.id("program")];
+  const one = await put(s, { item: cv }, "one");
+  const two = await put(s, { item: cv }, "two");
+  const other = await put(s, { title: "Not on the checklist" }, "x");
+  await saveCell(s.db, OWNER, cv, program, sent(s));
+  await saveCell(s.db, OWNER, essay, program, sent(s, { status: "drafting" }));
+  const m = await matrix(s.db, filtersFrom(new URLSearchParams()));
+  assert.deepEqual(m.files, { [cv]: [{ id: two.id, number: 2 }, { id: one.id, number: 1 }] });
+  assert.ok(!(other.item in m.files));
+  assert.deepEqual([m.cells[`${cv}:${program}`].file, m.cells[`${essay}:${program}`].file], [{ id: two.id, number: 2 }, null]);
+});

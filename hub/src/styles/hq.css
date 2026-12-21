@@ -256,6 +256,11 @@ a.hq-tile:hover {
   font-size: 12px;
   padding: 4px 5px;
 }
+.hq-matrix .cell .open {
+  display: block;
+  margin-top: 6px;
+  font-size: 12px;
+}
 .hq-matrix .cell.unsaved {
   outline: 1px dashed var(--muted);
   outline-offset: -4px;
