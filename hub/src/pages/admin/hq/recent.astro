@@ -1,0 +1,39 @@
+---
+// HQ Recent: the last 100 changes, Claude's and the owner's, each with Undo when it can be undone.
+import "../../../styles/hq.css";
+import { env } from "cloudflare:workers";
+import HqChanges from "../../../components/HqChanges.astro";
+import HqNav from "../../../components/HqNav.astro";
+import Admin from "../../../layouts/Admin.astro";
+import { listAreas } from "../../../lib/hq-areas.ts";
+import { reviewAction } from "../../../lib/hq-forms.ts";
+import { changeConflicts, listChanges, type Conflict } from "../../../lib/hq-history.ts";
+import { filtersFrom, todayIn } from "../../../lib/hq.ts";
+import { Invalid } from "../../../lib/validate.ts";
+
+let problem: string | null = null;
+let refused: { batch: string; conflicts: Conflict[] } | null = null;
+if (Astro.request.method === "POST") {
+  const form = await Astro.request.formData();
+  try {
+    if (await reviewAction(env.DB, Astro.locals.admin ?? "", form)) return Astro.redirect("/admin/hq/recent?done=undo", 303);
+    throw new Invalid("Unknown action.");
+  } catch (error) {
+    if (!(error instanceof Invalid)) throw error;
+    problem = error.message;
+    const batch = String(form.get("batch") ?? "");
+    refused = { batch, conflicts: await changeConflicts(env.DB, batch) };
+  }
+}
+const [changes, areas] = await Promise.all([listChanges(env.DB), listAreas(env.DB, true)]);
+const names = Object.fromEntries(areas.map((a) => [a.id, a.name]));
+const notice = !problem && Astro.url.searchParams.get("done") === "undo" ? "Undone." : null;
+---
+
+<Admin title="HQ · recent" notice={notice} problem={problem}>
+  <HqNav current="recent" filters={filtersFrom(new URLSearchParams())} bar={false} />
+  <section class="panel">
+    {changes.length === 0 ? <p class="empty">No changes recorded yet.</p> : <HqChanges changes={changes} today={todayIn()} names={names} refused={refused} />}
+  </section>
+  <p class="help">The last 100 changes. HQ keeps them for 180 days. A full import can't be undone here.</p>
+</Admin>

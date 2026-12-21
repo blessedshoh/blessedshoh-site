@@ -1,150 +1,235 @@
 ---
-// HQ dashboard: what is late, what is coming up, and what to do next.
+// HQ's front page: where the owner stands in each area, what is coming, and what Claude has
+// saved since they last looked. Statuses show their age, so an old one never looks current.
 import "../../../styles/hq.css";
 import { env } from "cloudflare:workers";
+import HqChanges from "../../../components/HqChanges.astro";
 import HqNav from "../../../components/HqNav.astro";
 import Admin from "../../../layouts/Admin.astro";
-import { dashboard, type DateEntry } from "../../../lib/hq-db.ts";
-import { trackingCounts } from "../../../lib/hq-track.ts";
-import {
-  DATE_LABELS,
-  SOURCE_LABELS,
-  STATUS_LABELS,
-  TYPE_LABELS,
-  countdown,
-  daysBetween,
-  filterQuery,
-  filtersFrom,
-  formatDay,
-  todayIn,
-  type ItemType,
-  type Source,
-} from "../../../lib/hq.ts";
+import { areaCards, listAreas, nextDates } from "../../../lib/hq-areas.ts";
+import { buildDigest, needsYou } from "../../../lib/hq-digest.ts";
+import { areasAction, reviewAction } from "../../../lib/hq-forms.ts";
+import { changeConflicts, listChanges, type Conflict } from "../../../lib/hq-history.ts";
+import { DATE_LABELS, countdown, dayMonth, filtersFrom, formatDay, todayIn } from "../../../lib/hq.ts";
+import { Invalid } from "../../../lib/validate.ts";
 
-const filters = filtersFrom(Astro.url.searchParams);
+const db = env.DB;
+const who = Astro.locals.admin ?? "";
 const today = todayIn();
-const [data, tracking] = await Promise.all([dashboard(env.DB, filters, today), trackingCounts(env.DB, filters, today)]);
-const soon = data.upcoming.filter((e) => daysBetween(today, e.day) <= 7 && e.field === "deadline").length;
-const byDay = new Map<string, DateEntry[]>();
-for (const e of data.upcoming) byDay.set(e.day, [...(byDay.get(e.day) ?? []), e]);
-const total = data.statusCounts.reduce((n, r) => n + r.n, 0);
-const dueClass = (day: string) => {
-  const n = daysBetween(today, day);
-  return n < 0 ? "late" : n <= 7 ? "soon" : "";
-};
-const q = filterQuery(filters);
-const itemsWith = (extra: Record<string, string>) => `/admin/hq/items${filterQuery(filters, extra)}`;
+const NOTICES: Record<string, string> = { undo: "Undone.", seen: "Marked as seen.", areas: "Saved." };
+const notice = NOTICES[Astro.url.searchParams.get("done") ?? ""] ?? null;
+let problem: string | null = null;
+let refused: { batch: string; conflicts: Conflict[] } | null = null;
+
+if (Astro.request.method === "POST") {
+  const form = await Astro.request.formData();
+  const action = String(form.get("action") ?? "");
+  try {
+    if (await reviewAction(db, who, form)) return Astro.redirect(`/admin/hq?done=${action === "undo" ? "undo" : "seen"}#new`, 303);
+    if (await areasAction(db, who, form)) return Astro.redirect("/admin/hq?done=areas#areas", 303);
+    throw new Invalid("Unknown action.");
+  } catch (error) {
+    if (!(error instanceof Invalid)) throw error;
+    problem = error.message;
+    if (action === "undo") {
+      const batch = String(form.get("batch") ?? "");
+      refused = { batch, conflicts: await changeConflicts(db, batch) };
+    }
+  }
+}
+
+const [cards, areas, next, digest, fresh] = await Promise.all([
+  areaCards(db, today),
+  listAreas(db, true),
+  nextDates(db, today),
+  buildDigest(db, today),
+  listChanges(db, { unseen: true, limit: 1000 }),
+]);
+const names = Object.fromEntries(areas.map((a) => [a.id, a.name]));
+const needs = needsYou(digest);
+const SHOWN = 30;
+const ago = (days: number) => (days === 0 ? "today" : days === 1 ? "yesterday" : days < 14 ? `${days} days ago` : days < 60 ? `${Math.round(days / 7)} weeks ago` : `${Math.round(days / 30)} months ago`);
 ---
 
-<Admin title="HQ">
-  <HqNav current="dashboard" filters={filters} />
+<Admin title="HQ" notice={problem ? null : notice} problem={problem}>
+  <HqNav current="home" filters={filtersFrom(new URLSearchParams())} bar={false} />
 
-  <div class="hq-tiles">
-    <a class="hq-tile" href="#overdue"><div class:list={["n", { bad: data.overdue.length > 0 }]}>{data.overdue.length}</div><span class="k">Overdue</span></a>
-    <a class="hq-tile" href="#coming"><div class="n">{soon}</div><span class="k">Deadlines in 7 days</span></a>
-    <a class="hq-tile" href="#next"><div class="n">{data.nextActions.length}</div><span class="k">Next actions</span></a>
-    <a class="hq-tile" href={itemsWith({ unconfirmed: "1" })}><div class="n">{data.unconfirmed}</div><span class="k">Unconfirmed to check</span></a>
-    <a class="hq-tile" href={`/admin/hq/documents${q}`}><div class:list={["n", { bad: tracking.missingDocs > 0 }]}>{tracking.missingDocs}</div><span class="k">Documents missing{tracking.docPrograms > 0 && ` · ${tracking.docPrograms} programs`}</span></a>
-    <a class="hq-tile" href="/admin/hq/referees"><div class="n">{tracking.letters}</div><span class="k">Letters outstanding</span></a>
-    <a class="hq-tile" href={`/admin/hq/contacts${q}`}><div class:list={["n", { bad: tracking.followUps > 0 }]}>{tracking.followUps}</div><span class="k">Follow-ups due</span></a>
-  </div>
-
-  {data.overdue.length > 0 && (
-    <section class="panel" id="overdue">
-      <h2>Overdue</h2>
-      <ul class="hq-list">
-        {data.overdue.map((it) => (
-          <li>
-            <a class="title" href={`/admin/hq/items/${it.id}${q}`}><span class={`hq-prio ${it.priority}`} />{it.title}</a>
-            <span class="side hq-due late">{formatDay(it.deadline!, true)} · {countdown(today, it.deadline!)}</span>
-            <span class="sub">
-              <span class="hq-tags">
-                <span class={`hq-tag src-${it.source}`}>{SOURCE_LABELS[it.source as Source]}</span>
-                <span class={`hq-tag st-${it.status}`}>{STATUS_LABELS[it.status]}</span>
-              </span>
-              {it.next_action && <> Next: {it.next_action}</>}
-            </span>
-          </li>
-        ))}
-      </ul>
-    </section>
-  )}
-
-  <div class="hq-grid2">
-    <section class="panel" id="coming">
-      <h2>Coming up · next 30 days</h2>
-      {byDay.size === 0 && <p class="empty">Nothing dated between today and {formatDay(data.horizon)}.</p>}
-      {[...byDay.entries()].map(([day, entries]) => (
-        <>
-          <div class="hq-day">{formatDay(day)} · <span class={`hq-due ${dueClass(day)}`}>{countdown(today, day)}</span></div>
-          <ul class="hq-list">
-            {entries.map((e) => (
-              <li>
-                <a class="title" href={`/admin/hq/items/${e.id}${q}`}><span class={`hq-prio ${e.priority}`} />{e.title}</a>
-                <span class="side hq-tags">
-                  <span class={`hq-tag ${e.field === "deadline" ? "warn" : ""}`}>{DATE_LABELS[e.field]}</span>
-                  <span class={`hq-tag src-${e.source}`}>{SOURCE_LABELS[e.source as Source]}</span>
-                </span>
-                {e.organization && <span class="sub">{e.organization} · {TYPE_LABELS[e.type as ItemType]}</span>}
-              </li>
-            ))}
-          </ul>
-        </>
-      ))}
-      <p class="help"><a href={`/admin/hq/calendar${q}`}>Open the calendar &rarr;</a></p>
-    </section>
-
-    <div>
-      <section class="panel" id="next">
-        <h2>Next actions</h2>
-        {data.nextActions.length === 0 && <p class="empty">No next actions recorded.</p>}
-        <ul class="hq-list">
-          {data.nextActions.map((it) => (
-            <li>
-              <a class="title" href={`/admin/hq/items/${it.id}${q}`}><span class={`hq-prio ${it.priority}`} />{it.next_action}</a>
-              {it.deadline ? <span class={`side hq-due ${dueClass(it.deadline)}`}>{countdown(today, it.deadline)}</span> : <span />}
-              <span class="sub">{it.title}{it.organization && ` · ${it.organization}`}</span>
-            </li>
-          ))}
-        </ul>
-        <p class="help"><a href={itemsWith({})}>All items &rarr;</a></p>
-      </section>
-
-      <section class="panel">
-        <h2>By status</h2>
-        <table>
-          <tbody>
-            {data.statusCounts.map((r) => (
-              <tr>
-                <td><a href={itemsWith({ status: r.status })}>{STATUS_LABELS[r.status]}</a></td>
-                <td class="bar"><span style={`width:${total ? Math.max(2, (100 * r.n) / total) : 0}%`} /></td>
-                <td class="num">{r.n}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </section>
+  <section class="panel">
+    <div class="head">
+      <h2>Where I stand</h2>
+      {fresh.length > 0 && <a href="#new">{fresh.length} new since your last look</a>}
     </div>
-  </div>
+    <ul class="stand">
+      {cards.map((a) => (
+        <li class:list={{ old: a.old }}>
+          <a class="name" href={`/admin/hq/${a.id}`}>{a.name}</a>
+          <div class="status">
+            <span class={`hq-mood ${a.old ? "none" : a.mood}`}>{a.old ? "no recent status" : a.mood === "unset" ? "" : a.mood}</span>
+            {!a.old && <span class="line">{a.status_line}</span>}
+          </div>
+          <span class="age">{a.ageDays === null ? "" : ago(a.ageDays)}</span>
+          <span class="facts">{a.facts}</span>
+        </li>
+      ))}
+    </ul>
+  </section>
 
-  <p class="help today">Today is {formatDay(today)} in Shanghai. Dates come from your planning exports and any edits made here.</p>
+  <section class="panel">
+    <h2>Next 30 days</h2>
+    {next.length === 0 && <p class="empty">Nothing dated in the next 30 days.</p>}
+    <ul class="hq-list">
+      {next.map((e) => (
+        <li>
+          <a class="title" href={`/admin/hq/items/${e.id}`}>{e.title}</a>
+          <span class="side hq-due" title={formatDay(e.day)}>{dayMonth(e.day, today)}</span>
+          <span class="sub">{DATE_LABELS[e.field]} {countdown(today, e.day)}{e.organization && ` · ${e.organization}`}</span>
+        </li>
+      ))}
+    </ul>
+    {needs > 0 && <p class="needs"><a href="/admin/hq/today">{needs} {needs === 1 ? "thing needs" : "things need"} you &rsaquo;</a></p>}
+  </section>
+
+  <section class="panel" id="new">
+    <div class="head">
+      <h2>New since your last look</h2>
+      {fresh.length > 0 && (
+        <form method="post">
+          <input type="hidden" name="action" value="seen" />
+          <input type="hidden" name="upto" value={fresh[0].id} />
+          <button class="btn" type="submit">Mark all seen</button>
+        </form>
+      )}
+    </div>
+    {fresh.length === 0 && <p class="empty">Nothing new. What Claude saves shows up here until you mark it seen.</p>}
+    {fresh.length > 0 && <HqChanges changes={fresh.slice(0, SHOWN)} today={today} names={names} refused={refused} />}
+    {fresh.length > SHOWN && (
+      <details open={refused !== null}>
+        <summary class="k">{fresh.length - SHOWN} more</summary>
+        <HqChanges changes={fresh.slice(SHOWN)} today={today} names={names} refused={refused} />
+      </details>
+    )}
+  </section>
+
+  <details class="panel" id="areas">
+    <summary class="k">Areas: add, rename or archive</summary>
+    <ul class="areas">
+      {areas.map((a) => (
+        <li>
+          <form method="post" class="hq-mini">
+            <input type="hidden" name="action" value="area-rename" />
+            <input type="hidden" name="id" value={a.id} />
+            <input class="field" name="name" value={a.name} maxlength="60" required aria-label={`Name of ${a.name}`} />
+            <button class="btn" type="submit">Rename</button>
+          </form>
+          {a.id !== "career" && (
+            <form method="post">
+              <input type="hidden" name="action" value={a.archived ? "area-restore" : "area-archive"} />
+              <input type="hidden" name="id" value={a.id} />
+              <button class="btn" type="submit">{a.archived ? "Bring back" : "Archive"}</button>
+            </form>
+          )}
+        </li>
+      ))}
+      <li>
+        <form method="post" class="hq-mini">
+          <input type="hidden" name="action" value="area-add" />
+          <input class="field" name="name" maxlength="60" required placeholder="A new area" aria-label="Name of a new area" />
+          <button class="btn" type="submit">Add area</button>
+        </form>
+      </li>
+    </ul>
+    <p class="help">Archiving hides an area and keeps everything in it.</p>
+  </details>
 </Admin>
 
 <style>
-  .bar {
-    width: 55%;
+  .head {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 6px 16px;
   }
-  .bar span {
-    display: block;
-    height: 6px;
-    border-radius: 3px;
-    background: var(--accent);
+  .head > a {
+    font-size: 13.5px;
+    color: var(--accent);
   }
-  td.num {
+  .stand {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+  }
+  .stand li {
+    display: grid;
+    grid-template-columns: 110px minmax(0, 1fr) auto;
+    gap: 4px 16px;
+    padding: 14px 0;
+    border-bottom: 1px solid var(--line);
+  }
+  .stand li:last-child {
+    border-bottom: 0;
+    padding-bottom: 0;
+  }
+  .name {
+    font-weight: 500;
+    color: var(--ink);
+  }
+  .status {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 12px;
+    align-items: baseline;
+    overflow-wrap: anywhere;
+  }
+  .age {
+    font: 500 12px/1.6 var(--mono);
+    color: var(--muted);
     text-align: right;
-    font-family: var(--mono);
   }
-  .today {
-    margin-top: 24px;
+  .facts {
+    grid-column: 2 / -1;
+    font-size: 13px;
+    color: var(--soft);
+    overflow-wrap: anywhere;
+  }
+  .needs {
+    margin: 14px 0 0;
+  }
+  .needs a {
+    color: var(--accent);
+    font-weight: 500;
+  }
+  details.panel {
+    margin-top: 22px;
+  }
+  summary {
+    cursor: pointer;
+  }
+  .areas {
+    list-style: none;
+    margin: 14px 0 0;
+    padding: 0;
+  }
+  .areas li {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-bottom: 8px;
+  }
+  .areas .btn {
+    font-size: 12px;
+    padding: 5px 10px;
+  }
+  @media (max-width: 560px) {
+    .stand li {
+      grid-template-columns: minmax(0, 1fr) auto;
+    }
+    .stand .age {
+      grid-area: 1 / 2;
+    }
+    .stand .status,
+    .stand .facts {
+      grid-column: 1 / -1;
+    }
   }
 </style>

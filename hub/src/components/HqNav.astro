@@ -1,48 +1,66 @@
 ---
-// HQ's tabs and filter bar. The filters travel in the query string, so every tab and
-// every link keeps them; the bar is a plain GET form and works without JavaScript.
+// HQ's tabs and filter bar. The main row is the areas of life; Career has a second row with its
+// own pages. The filters travel in the query string, so every tab in that row and every link
+// keeps them; the bar is a plain GET form and works without JavaScript.
+import { env } from "cloudflare:workers";
+import { listAreas } from "../lib/hq-areas.ts";
 import { SOURCES, SOURCE_LABELS, TYPES, TYPE_LABELS, filterQuery, type Filters } from "../lib/hq.ts";
 
-type HqView = "today" | "dashboard" | "board" | "calendar" | "items" | "documents" | "referees" | "contacts" | "firms" | "import";
-
 interface Props {
-  current: HqView;
+  /** A key of the rows below, or an area's id. */
+  current: string;
   filters: Filters;
   /** Pages that don't list items by these filters (Today, Firms, Import) hide the bar. */
   bar?: boolean;
   /** Pages fixed to some types (Contacts, Documents) hide the type chips. */
   types?: boolean;
+  /** The Career page is one area already, so it hides the area chips. */
+  areaChips?: boolean;
   /** Extra query values a page keeps when the filters change (e.g. the calendar's month). */
   keep?: Record<string, string>;
   /** A note under the bar, e.g. the board's default types. */
   hint?: string;
 }
 
-const { current, filters, keep = {}, hint, bar = true, types = true } = Astro.props;
+const { current, filters, keep = {}, hint, bar = true, types = true, areaChips = true } = Astro.props;
 const q = filterQuery(filters);
-const tabs = [
-  { key: "today", label: "Today", url: "/admin/hq/today" },
-  { key: "dashboard", label: "Dashboard", url: "/admin/hq" },
+const areas = await listAreas(env.DB);
+const main = [
+  { key: "home", label: "Home", url: "/admin/hq" },
+  ...areas.map((a) => ({ key: a.id, label: a.name, url: `/admin/hq/${a.id}` })),
+  { key: "me", label: "Me", url: "/admin/hq/pages/me" },
+  { key: "recent", label: "Recent", url: "/admin/hq/recent" },
+];
+const career = [
+  { key: "career", label: "Overview", url: "/admin/hq/career" },
   { key: "board", label: "Board", url: "/admin/hq/board" },
-  { key: "calendar", label: "Calendar", url: "/admin/hq/calendar" },
-  { key: "items", label: "Items", url: "/admin/hq/items" },
-  { key: "documents", label: "Documents", url: "/admin/hq/documents" },
+  { key: "documents", label: "Checklist", url: "/admin/hq/documents" },
   { key: "referees", label: "Referees", url: "/admin/hq/referees" },
   { key: "contacts", label: "Contacts", url: "/admin/hq/contacts" },
   { key: "firms", label: "Firms", url: "/admin/hq/firms" },
+  { key: "calendar", label: "Calendar", url: "/admin/hq/calendar" },
+  { key: "today", label: "Today", url: "/admin/hq/today" },
+  { key: "items", label: "Items", url: "/admin/hq/items" },
   { key: "import", label: "Import", url: "/admin/hq/import" },
-] as const;
-const here = tabs.find((t) => t.key === current)!.url;
-const active = filters.sources.length + filters.types.length + (filters.q ? 1 : 0) + (filters.unconfirmed ? 1 : 0);
+];
+const second = career.some((t) => t.key === current);
+const here = [...career, ...main].find((t) => t.key === current)?.url ?? "/admin/hq";
+const chosen = filters.areas ?? [];
+const active = filters.sources.length + filters.types.length + (areaChips ? chosen.length : 0) + (filters.q ? 1 : 0) + (filters.unconfirmed ? 1 : 0);
 ---
 
 <div class="hq-nav">
-  <nav class="hq-tabs" aria-label="HQ views">
-    {tabs.map((t) => (
-      <a href={`${t.url}${q}`} aria-current={t.key === current ? "page" : undefined}>{t.label}</a>
+  <nav class="hq-tabs" aria-label="HQ">
+    {main.map((t) => (
+      <a href={t.url} aria-current={t.key === current ? "page" : second && t.key === "career" ? "true" : undefined}>{t.label}</a>
     ))}
-    <a class="hq-add" href={`/admin/hq/items/new`}>+ Add item</a>
+    <a class="hq-add" href="/admin/hq/items/new">+ Add item</a>
   </nav>
+  {second && (
+    <nav class="hq-tabs sub" aria-label="Career">
+      {career.map((t) => <a href={`${t.url}${q}`} aria-current={t.key === current ? "page" : undefined}>{t.label}</a>)}
+    </nav>
+  )}
 
   {bar && <form class="hq-filters" method="get" action={here}>
     {Object.entries(keep).map(([k, v]) => <input type="hidden" name={k} value={v} />)}
@@ -52,6 +70,12 @@ const active = filters.sources.length + filters.types.length + (filters.q ? 1 : 
         <label class="chip"><input type="checkbox" name="source" value={s} checked={filters.sources.includes(s)} /><span>{SOURCE_LABELS[s]}</span></label>
       ))}
     </fieldset>
+    {areaChips && <fieldset>
+      <legend class="k">Area</legend>
+      {areas.map((a) => (
+        <label class="chip"><input type="checkbox" name="area" value={a.id} checked={chosen.includes(a.id)} /><span>{a.name}</span></label>
+      ))}
+    </fieldset>}
     {types && <details open={filters.types.length > 0}>
       <summary class="k">Type {filters.types.length > 0 ? `(${filters.types.length})` : "(all)"}</summary>
       <fieldset>
@@ -112,9 +136,16 @@ const active = filters.sources.length + filters.types.length + (filters.q ? 1 : 
   .hq-tabs a:hover {
     color: var(--ink);
   }
-  .hq-tabs a[aria-current="page"] {
+  .hq-tabs a[aria-current] {
     color: var(--ink);
     border-bottom-color: var(--accent);
+  }
+  .hq-tabs.sub {
+    margin-top: -8px;
+  }
+  .hq-tabs.sub a {
+    font-size: 11px;
+    padding: 9px 10px;
   }
   .hq-tabs .hq-add {
     margin-left: auto;

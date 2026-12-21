@@ -1,0 +1,91 @@
+---
+// Recorded changes, newest first: what changed, when and by whom, each with Undo when it can
+// be undone. When an undo was refused, both versions of the record are shown under it.
+import type { Change, Conflict } from "../lib/hq-history.ts";
+import { countdown, shanghaiDay } from "../lib/hq.ts";
+
+interface Props {
+  changes: Change[];
+  today: string;
+  /** Area names by id. */
+  names: Record<string, string>;
+  refused?: { batch: string; conflicts: Conflict[] } | null;
+}
+
+const { changes, today, names, refused = null } = Astro.props;
+const FROM = { chat: "from a chat", sweep: "from the email sweep", site: "by you" };
+const word = (name: string) => name.replaceAll("_", " ");
+---
+
+<ul class="hq-list hq-changes">
+  {changes.map((c) => (
+    <li class:list={{ undone: c.undone_at !== null }}>
+      <div class="what">
+        <span class="summary">{c.summary}</span>
+        {c.detail && <span class="detail">{c.detail}{c.detail.length === 200 && "…"}</span>}
+        <span class="meta">{c.area && <>{names[c.area] ?? c.area} · </>}{countdown(today, shanghaiDay(c.at))} · {FROM[c.via]}{c.undone_at && " · undone"}</span>
+      </div>
+      {c.undoable && (
+        <form method="post">
+          <input type="hidden" name="action" value="undo" />
+          <input type="hidden" name="batch" value={c.batch} />
+          <button class="btn" type="submit" aria-label={`Undo: ${c.summary}`}>Undo</button>
+        </form>
+      )}
+      {refused?.batch === c.batch && refused.conflicts.length > 0 && (
+        <div class="refused">
+          {refused.conflicts.map((r) => (
+            <table>
+              <caption>{r.title}</caption>
+              <thead><tr><th>Field</th><th>This change saved</th><th>Now</th></tr></thead>
+              <tbody>{r.fields.map((f) => <tr><td>{word(f.name)}</td><td>{f.saved || "(empty)"}</td><td>{f.now || "(empty)"}</td></tr>)}</tbody>
+            </table>
+          ))}
+        </div>
+      )}
+    </li>
+  ))}
+</ul>
+
+<style>
+  .what {
+    display: grid;
+    gap: 3px;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .detail {
+    font-size: 13.5px;
+    color: var(--soft);
+  }
+  .meta {
+    font-size: 12.5px;
+    color: var(--muted);
+  }
+  .undone .summary {
+    color: var(--muted);
+    text-decoration: line-through;
+  }
+  .btn {
+    font-size: 12px;
+    padding: 5px 10px;
+  }
+  .refused {
+    grid-column: 1 / -1;
+    overflow-x: auto;
+    border-left: 3px solid var(--loss);
+    padding-left: 12px;
+    margin-top: 6px;
+  }
+  .refused caption {
+    text-align: left;
+    font-weight: 500;
+    padding: 4px 0 8px;
+  }
+  .refused td {
+    font-size: 13px;
+    vertical-align: top;
+    overflow-wrap: anywhere;
+    white-space: pre-wrap;
+  }
+</style>

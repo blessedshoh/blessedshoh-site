@@ -332,3 +332,35 @@ a.hq-tile:hover {
   border-color: var(--loss);
   color: var(--loss);
 }
+
+/* Phase 3: an area's mood, always a word next to its dot. */
+.hq-mood {
+  font: 500 12px/1.6 var(--mono);
+  color: var(--soft);
+  white-space: nowrap;
+}
+.hq-mood:not(:empty)::before {
+  content: "";
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  margin-right: 7px;
+  border-radius: 50%;
+  border: 1.5px solid var(--dot, var(--muted));
+  background: var(--dot, transparent);
+}
+.hq-mood.good {
+  --dot: var(--profit);
+}
+.hq-mood.steady {
+  --dot: var(--series-3);
+}
+.hq-mood.stuck {
+  --dot: var(--loss);
+}
+.hq-mood.waiting {
+  --dot: var(--accent);
+}
+.hq-mood.none {
+  color: var(--muted);
+}
